@@ -7,7 +7,6 @@ Original file is located at
     https://colab.research.google.com/drive/1_AzJ1Mc3-XMiFpAWwKRYVK13y9obXqL9
 """
 
-!pip install -q google-genai gradio langchain langchain-community langchain-google-genai langchain-chroma langchain-text-splitters chromadb pypdf
 
 print("Libraries installed successfully!")
 
@@ -15,8 +14,6 @@ from google import genai
 import os
 
 api_key = os.environ.get("GEMINI_API_KEY")
-
-api_key = userdata.get("API_KEY2")
 
 client = genai.Client(api_key=api_key)
 
