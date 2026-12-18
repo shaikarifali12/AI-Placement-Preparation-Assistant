@@ -1,12 +1,10 @@
 
 gradio
+requests
 google-genai
-google-generativeai
-langchain-google-genai
-langchain-community
-langchain-text-splitters
 pypdf
 python-docx
+langchain-text-splitters
+langchain-google-genai
+langchain-community
 chromadb
-firebase-admin
-requests
