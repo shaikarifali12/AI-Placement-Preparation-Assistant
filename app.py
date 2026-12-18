@@ -194,6 +194,67 @@ def is_logged_in(auth_data):
 
 
 # =========================================================
+# FORGOT PASSWORD - FIREBASE
+# =========================================================
+
+def firebase_password_reset(email):
+
+    if not FIREBASE_PROJECT_KEY:
+        return "Firebase Project Key is missing."
+
+    if not email or not email.strip():
+        return "Please enter your registered email address."
+
+    url = (
+        "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key="
+        + FIREBASE_PROJECT_KEY
+    )
+
+    payload = {
+        "requestType": "PASSWORD_RESET",
+        "email": email.strip()
+    }
+
+    try:
+
+        response = requests.post(
+            url,
+            json=payload,
+            timeout=20
+        )
+
+        data = response.json()
+
+        if response.status_code == 200:
+            return (
+                "Password reset email sent successfully!\n\n"
+                "Please check your inbox and follow the reset link "
+                "to create your new password."
+            )
+
+        error_code = data.get(
+            "error", {}
+        ).get("message", "")
+
+        messages = {
+            "EMAIL_NOT_FOUND": "No account found with this email address.",
+            "INVALID_EMAIL": "Please enter a valid email address.",
+            "USER_DISABLED": "This account has been disabled."
+        }
+
+        return messages.get(
+            error_code,
+            "Unable to send reset email. Please check your email and try again."
+        )
+
+    except requests.RequestException as error:
+
+        print("Password Reset Error:", error)
+
+        return "Unable to connect to Firebase. Please try again."
+
+
+# =========================================================
 # FIREBASE TOKEN REFRESH
 # =========================================================
 
@@ -213,6 +274,7 @@ def refresh_firebase_token(auth_data):
     }
 
     try:
+
         response = requests.post(
             url,
             data=payload,
@@ -1198,6 +1260,25 @@ def logout_action():
 
 
 # =========================================================
+# FORGOT PASSWORD UI FUNCTIONS
+# =========================================================
+
+def show_forgot_password():
+
+    return (
+        gr.update(visible=True),
+        "Enter your registered email address."
+    )
+
+
+def send_reset_email(email):
+
+    message = firebase_password_reset(email)
+
+    return message
+
+
+# =========================================================
 # MODE VISIBILITY
 # =========================================================
 
@@ -1502,6 +1583,33 @@ with gr.Blocks(
                 "Create Account"
             )
 
+        # -------------------------------------------------
+        # FORGOT PASSWORD BUTTON AND PANEL
+        # -------------------------------------------------
+
+        forgot_password_button = gr.Button(
+            "Forgot Password?",
+            variant="secondary"
+        )
+
+        with gr.Column(
+            visible=False
+        ) as forgot_password_panel:
+
+            gr.Markdown("### Reset Your Password")
+
+            forgot_email_input = gr.Textbox(
+                label="Registered Email Address",
+                placeholder="Enter your registered email"
+            )
+
+            send_reset_button = gr.Button(
+                "Send Reset Link",
+                variant="primary"
+            )
+
+            forgot_password_message = gr.Markdown("")
+
         auth_message = gr.Markdown("")
 
     # -----------------------------------------------------
@@ -1769,6 +1877,29 @@ with gr.Blocks(
             auth_panel,
             dashboard,
             auth_message
+        ]
+    )
+
+    # =====================================================
+    # FORGOT PASSWORD EVENTS
+    # =====================================================
+
+    forgot_password_button.click(
+        fn=show_forgot_password,
+        inputs=[],
+        outputs=[
+            forgot_password_panel,
+            forgot_password_message
+        ]
+    )
+
+    send_reset_button.click(
+        fn=send_reset_email,
+        inputs=[
+            forgot_email_input
+        ],
+        outputs=[
+            forgot_password_message
         ]
     )
 
