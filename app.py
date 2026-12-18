@@ -198,7 +198,6 @@ def firebase_logout():
 
 # =========================================================
 # FIREBASE FORGOT PASSWORD
-# UPDATED DIAGNOSTIC VERSION
 # =========================================================
 
 def firebase_password_reset(email):
@@ -625,47 +624,123 @@ Rules:
 - Use simple English.
 """
 
+    # -----------------------------------------------------
+    # APTITUDE PRACTICE - CONCEPTS AND USER QUESTIONS ONLY
+    # -----------------------------------------------------
+
     elif mode == "Aptitude Practice":
 
         if not practice_request.strip():
-            practice_request = "Generate 5 mixed aptitude questions."
+            return (
+                "Please enter an aptitude concept or question "
+                "in the input box.",
+                ""
+            )
 
         task = f"""
-Create aptitude practice based on this student request:
+You are an expert aptitude tutor for placement preparation.
 
+The student selected Aptitude Practice.
+
+Student's topic or question:
 {practice_request}
 
-Difficulty: {difficulty}
+Difficulty level:
+{difficulty}
 
-Include:
-- Question.
-- Four options A, B, C and D.
-- Correct answer.
-- Step-by-step solution.
+Your job is to explain the student's requested aptitude
+concept or answer their exact aptitude-related question.
 
-Use simple English.
+IMPORTANT RULES:
+- Explain concepts only.
+- Do NOT generate random MCQs.
+- Do NOT generate unrelated practice questions.
+- Do NOT automatically create a question paper.
+- If the student enters a specific problem, solve that exact problem.
+- If the student enters a concept, explain that concept.
+
+For a concept, provide:
+1. Concept name.
+2. Simple definition.
+3. Important formulas.
+4. Step-by-step explanation.
+5. One simple worked example.
+6. Useful shortcuts or tricks, if applicable.
+7. Important placement exam points.
+8. Short summary.
+
+For a specific question:
+1. Understand what is being asked.
+2. Identify the given information.
+3. Explain the formula or logic.
+4. Solve step by step.
+5. Show the final answer.
+6. Explain why the answer is correct.
+
+Use beginner-friendly English.
+Stay focused on aptitude and placement preparation.
 """
+
+    # -----------------------------------------------------
+    # REASONING PRACTICE - CONCEPTS AND USER QUESTIONS ONLY
+    # -----------------------------------------------------
 
     elif mode == "Reasoning Practice":
 
         if not practice_request.strip():
-            practice_request = "Generate 5 mixed reasoning questions."
+            return (
+                "Please enter a reasoning concept or question "
+                "in the input box.",
+                ""
+            )
 
         task = f"""
-Create logical reasoning practice based on:
+You are an expert logical reasoning tutor for placement preparation.
 
+The student selected Reasoning Practice.
+
+Student's topic or question:
 {practice_request}
 
-Difficulty: {difficulty}
+Difficulty level:
+{difficulty}
 
-Include:
-- Question.
-- Four options A, B, C and D.
-- Correct answer.
-- Step-by-step explanation.
+Your job is to explain the requested reasoning concept
+or answer the student's exact reasoning-related question.
 
-Use simple English.
+IMPORTANT RULES:
+- Explain reasoning concepts only.
+- Do NOT generate random MCQs.
+- Do NOT generate unrelated questions.
+- Do NOT automatically create a question paper.
+- If the student enters a specific problem, solve that exact problem.
+- If the student enters a concept, explain that concept.
+
+For a concept, provide:
+1. Concept name.
+2. Simple definition.
+3. Important rules or patterns.
+4. Step-by-step explanation.
+5. One simple worked example.
+6. Shortcuts and logical tricks, if applicable.
+7. Important placement exam points.
+8. Short summary.
+
+For a specific question:
+1. Understand the question.
+2. Identify the given information.
+3. Explain the reasoning or pattern.
+4. Solve step by step.
+5. Show the final answer.
+6. Explain the logic behind the answer.
+
+Use beginner-friendly English.
+Stay focused on logical reasoning and placement preparation.
 """
+
+    # -----------------------------------------------------
+    # CODING PRACTICE
+    # -----------------------------------------------------
 
     elif mode == "Coding Practice":
 
@@ -691,6 +766,10 @@ Include:
 
 Do not provide the solution code.
 """
+
+    # -----------------------------------------------------
+    # MOCK INTERVIEW
+    # -----------------------------------------------------
 
     elif mode == "Mock Interview":
 
@@ -734,7 +813,7 @@ Instructions:
 
 
 # =========================================================
-# GENERATE AND SAVE ACTIVITY
+# GENERATE AND SAVE ACTIVITY WITH LOADING MESSAGE
 # =========================================================
 
 def placement_assistant_with_history(
@@ -749,8 +828,18 @@ def placement_assistant_with_history(
 ):
 
     if not auth_data or not auth_data.get("token"):
-        return "", "", "Please log in first."
+        yield "", "", "Please log in first."
+        return
 
+    # SHOW LOADING MESSAGE IMMEDIATELY
+    yield (
+        "⏳ Please wait... AI is preparing your response. "
+        "This may take a few seconds.",
+        "",
+        ""
+    )
+
+    # GENERATE RESPONSE
     result, mock_question = placement_assistant(
         mode,
         question,
@@ -761,6 +850,7 @@ def placement_assistant_with_history(
         practice_request
     )
 
+    # SAVE ACTIVITY IN FIRESTORE
     content_to_save = (
         mock_question if mock_question else result
     )
@@ -783,7 +873,8 @@ def placement_assistant_with_history(
         coding_question = result
         result = "Coding question generated. Write your solution below."
 
-    return result, mock_question, coding_question
+    # DISPLAY FINAL RESULT
+    yield result, mock_question, coding_question
 
 
 # =========================================================
@@ -923,6 +1014,8 @@ def update_fields(selected_mode):
     is_technical = selected_mode == "Technical Interview"
     is_rag = selected_mode == "PDF Based Q&A"
     is_coding = selected_mode == "Coding Practice"
+    is_aptitude = selected_mode == "Aptitude Practice"
+    is_reasoning = selected_mode == "Reasoning Practice"
 
     is_subject = selected_mode in [
         "Technical Interview",
@@ -937,18 +1030,62 @@ def update_fields(selected_mode):
         "Coding Practice"
     ]
 
+    # MAIN QUESTION BOX
+    # Aptitude and Reasoning use their own dedicated question box.
+    show_question = (
+        is_concept or is_rag or is_technical
+    )
+
+    # DYNAMIC PRACTICE BOX LABELS
+    if is_aptitude:
+
+        practice_label = "Enter Aptitude Concept or Question"
+
+        practice_placeholder = (
+            "Example: Percentages, Profit and Loss, "
+            "Time and Work, or enter your specific aptitude question..."
+        )
+
+    elif is_reasoning:
+
+        practice_label = "Enter Reasoning Concept or Question"
+
+        practice_placeholder = (
+            "Example: Number Series, Coding-Decoding, "
+            "Blood Relations, or enter your specific reasoning question..."
+        )
+
+    elif is_coding:
+
+        practice_label = "Enter Coding Topic or Request"
+
+        practice_placeholder = (
+            "Example: Arrays, Strings, Loops, or generate a beginner problem..."
+        )
+
+    else:
+
+        practice_label = "Enter your topic or question"
+        practice_placeholder = "Enter your topic or question here..."
+
     return (
-        gr.update(visible=is_concept or is_rag),
+        gr.update(visible=show_question),
         gr.update(visible=is_rag),
         gr.update(visible=is_resume),
         gr.update(
-            visible=not is_resume
-            and not is_concept
-            and not is_mock
-            and not is_rag
+            visible=(
+                not is_resume
+                and not is_concept
+                and not is_mock
+                and not is_rag
+            )
         ),
         gr.update(visible=is_subject),
-        gr.update(visible=is_practice),
+        gr.update(
+            visible=is_practice,
+            label=practice_label,
+            placeholder=practice_placeholder
+        ),
         gr.update(visible=is_mock),
         gr.update(visible=is_mock),
         gr.update(visible=is_mock),
@@ -1235,13 +1372,13 @@ with gr.Blocks(
             <div class="feature-card">
                 <div class="feature-icon">🧮</div>
                 <div class="feature-name">Aptitude Practice</div>
-                <div class="feature-desc">Practise placement mathematics.</div>
+                <div class="feature-desc">Understand aptitude concepts and solutions.</div>
             </div>
 
             <div class="feature-card">
                 <div class="feature-icon">🧠</div>
                 <div class="feature-name">Reasoning Practice</div>
-                <div class="feature-desc">Improve logical thinking.</div>
+                <div class="feature-desc">Understand logical reasoning concepts.</div>
             </div>
 
             <div class="feature-card">
@@ -1331,10 +1468,12 @@ with gr.Blocks(
                     value="Python"
                 )
 
+            # DEDICATED TOPIC / QUESTION BOX
+
             practice_request = gr.Textbox(
-                label="Practice request",
-                placeholder="Example: Give me 5 percentage questions.",
-                lines=2,
+                label="Enter your topic or question",
+                placeholder="Enter an aptitude or reasoning concept or question...",
+                lines=3,
                 visible=False
             )
 
