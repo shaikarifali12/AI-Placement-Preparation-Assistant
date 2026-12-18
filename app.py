@@ -14,12 +14,12 @@ from langchain_community.vectorstores import Chroma
 
 # ---------------- CONFIGURATION ----------------
 
-API_KEY = os.environ.get("GEMINI_API_KEY")
+API_KEY = os.environ.get("API_KEY2")
 MODEL_NAME = "gemini-2.5-flash"
 
 if not API_KEY:
     raise RuntimeError(
-        "GEMINI_API_KEY is missing. Add it in Render > Environment."
+        "API_KEY2 is missing. Add it in Render > Environment."
     )
 
 client = genai.Client(api_key=API_KEY)
