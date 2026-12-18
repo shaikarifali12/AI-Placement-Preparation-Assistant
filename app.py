@@ -4,6 +4,7 @@ import uuid
 import tempfile
 import shutil
 import requests
+import random
 import gradio as gr
 
 from datetime import datetime, timezone
@@ -63,12 +64,14 @@ def safe_error_message(error):
     if "401" in message or "403" in message:
         return "API authentication failed. Please check your API key."
 
+    print("AI Error:", message)
     return "Something went wrong. Please try again."
 
 
 def generate_ai_response(prompt, max_tokens=1800):
+
     if not API_KEY or client is None:
-        return "Error: Gemini API key is missing. Add API_KEY2 or GEMINI_API_KEY in Render."
+        return "Error: Gemini API key is missing."
 
     try:
         response = client.models.generate_content(
@@ -104,10 +107,10 @@ def firebase_auth(email, password, action):
     if action == "signup" and len(password) < 6:
         return None, "Password must contain at least 6 characters."
 
-    if action == "signup":
-        endpoint = "signUp"
-    else:
-        endpoint = "signInWithPassword"
+    endpoint = (
+        "signUp" if action == "signup"
+        else "signInWithPassword"
+    )
 
     url = (
         "https://identitytoolkit.googleapis.com/v1/accounts:"
@@ -132,7 +135,10 @@ def firebase_auth(email, password, action):
         data = response.json()
 
         if response.status_code != 200:
-            error_code = data.get("error", {}).get("message", "")
+
+            error_code = data.get(
+                "error", {}
+            ).get("message", "")
 
             messages = {
                 "EMAIL_EXISTS": "This email is already registered.",
@@ -220,6 +226,7 @@ def refresh_firebase_token(auth_data):
             return False
 
         auth_data["token"] = data.get("id_token")
+
         auth_data["refresh_token"] = data.get(
             "refresh_token",
             auth_data["refresh_token"]
@@ -241,12 +248,8 @@ def save_user_activity(auth_data, mode, question, result):
     if not is_logged_in(auth_data):
         return False
 
-    if not FIREBASE_PROJECT_ID:
-        print("Firebase Project ID is missing.")
-        return False
-
-    if not FIREBASE_PROJECT_KEY:
-        print("Firebase Project Key is missing.")
+    if not FIREBASE_PROJECT_ID or not FIREBASE_PROJECT_KEY:
+        print("Firebase configuration is missing.")
         return False
 
     document_id = str(uuid.uuid4())
@@ -283,6 +286,7 @@ def save_user_activity(auth_data, mode, question, result):
     }
 
     try:
+
         response = requests.patch(
             url,
             headers=headers,
@@ -291,7 +295,9 @@ def save_user_activity(auth_data, mode, question, result):
         )
 
         if response.status_code in (401, 403):
+
             if refresh_firebase_token(auth_data):
+
                 headers["Authorization"] = (
                     "Bearer " + auth_data["token"]
                 )
@@ -330,11 +336,12 @@ def read_document(file):
     try:
 
         if extension == ".pdf":
-            reader = PdfReader(path)
 
+            reader = PdfReader(path)
             text_content = []
 
             for page in reader.pages:
+
                 page_text = page.extract_text()
 
                 if page_text:
@@ -343,6 +350,7 @@ def read_document(file):
             return "\n".join(text_content)
 
         elif extension == ".docx":
+
             document = Document(path)
 
             return "\n".join(
@@ -351,12 +359,14 @@ def read_document(file):
             )
 
         elif extension == ".txt":
+
             with open(
                 path,
                 "r",
                 encoding="utf-8",
                 errors="ignore"
             ) as file_object:
+
                 return file_object.read()
 
         return "Unsupported file format."
@@ -374,8 +384,6 @@ def build_concept_prompt(question):
 
     return f"""
 You are an expert programming and placement preparation tutor.
-
-Explain the student's question accurately and clearly.
 
 STUDENT QUESTION:
 {question}
@@ -422,14 +430,13 @@ def concept_explanation(question, auth_data):
     if not question or not question.strip():
         return "Please enter your question."
 
-    prompt = build_concept_prompt(question)
-
     answer = generate_ai_response(
-        prompt,
+        build_concept_prompt(question),
         max_tokens=2200
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Concept Explanation",
@@ -446,21 +453,29 @@ def concept_explanation(question, auth_data):
 
 def technical_interview(subject, difficulty, auth_data):
 
-    prompt = f"""
-You are a technical interviewer.
+    random_id = uuid.uuid4().hex[:8]
 
-Prepare 5 technical interview questions.
+    prompt = f"""
+You are an expert technical interviewer for placement preparation.
+
+Generate 5 FRESH and RANDOM technical interview questions.
 
 Subject: {subject}
 Difficulty: {difficulty}
 
-For each question:
-1. Give the question.
-2. Give a short, accurate model answer.
-3. Include a simple example if needed.
+Random generation identifier: {random_id}
 
-Use simple English.
-Organize the response clearly.
+IMPORTANT:
+- Generate a different set of questions each time.
+- Do not repeat common questions unnecessarily.
+- Select questions randomly from different subtopics.
+- Questions must match the selected subject and difficulty.
+- Give the correct answer below each question.
+- Include a simple example wherever useful.
+- Use simple English.
+- Number the questions from 1 to 5.
+
+The questions should be useful for real placement interviews.
 """
 
     answer = generate_ai_response(
@@ -469,6 +484,7 @@ Organize the response clearly.
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Technical Interview",
@@ -483,18 +499,39 @@ Organize the response clearly.
 # APTITUDE PRACTICE
 # =========================================================
 
-def aptitude_practice(difficulty, number_of_questions, auth_data):
+def aptitude_practice(user_request, difficulty, auth_data):
 
-    number_of_questions = int(number_of_questions)
+    if not user_request or not user_request.strip():
+        user_request = "Generate a mixed aptitude practice set."
+
+    random_id = uuid.uuid4().hex[:8]
 
     prompt = f"""
-You are an aptitude exam question setter.
+You are an expert aptitude trainer for placement examinations.
 
-Generate {number_of_questions} aptitude questions.
+STUDENT REQUEST:
+{user_request}
 
-Difficulty: {difficulty}
+DIFFICULTY:
+{difficulty}
 
-Include topics such as:
+Random generation identifier:
+{random_id}
+
+INSTRUCTIONS:
+
+1. Generate a fresh aptitude practice set.
+2. Do not restrict the number of questions to a fixed count.
+3. Generate a useful set based on the student's request.
+4. If the student asks for a specific topic, focus on that topic.
+5. If the student asks for more questions, generate new questions.
+6. Include multiple-choice options.
+7. Use correct mathematical calculations.
+8. Put the answer key in a separate section.
+9. Explain each answer step by step.
+10. Use simple English.
+
+Topics may include:
 - Simple Interest
 - Compound Interest
 - Percentages
@@ -503,25 +540,21 @@ Include topics such as:
 - Time, Speed and Distance
 - Average
 - Ratio and Proportion
-
-Instructions:
-1. Give numbered questions.
-2. Do not show answers immediately.
-3. Use multiple-choice options.
-4. At the end, provide a separate answer key with short explanations.
-5. Ensure the answers are mathematically correct.
+- Number System
+- Probability
 """
 
     answer = generate_ai_response(
         prompt,
-        max_tokens=2200
+        max_tokens=3500
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Aptitude Practice",
-            difficulty,
+            user_request,
             answer
         )
 
@@ -532,18 +565,38 @@ Instructions:
 # REASONING PRACTICE
 # =========================================================
 
-def reasoning_practice(difficulty, number_of_questions, auth_data):
+def reasoning_practice(user_request, difficulty, auth_data):
 
-    number_of_questions = int(number_of_questions)
+    if not user_request or not user_request.strip():
+        user_request = "Generate a mixed reasoning practice set."
+
+    random_id = uuid.uuid4().hex[:8]
 
     prompt = f"""
-You are a logical reasoning trainer.
+You are an expert logical reasoning trainer.
 
-Generate {number_of_questions} reasoning questions.
+STUDENT REQUEST:
+{user_request}
 
-Difficulty: {difficulty}
+DIFFICULTY:
+{difficulty}
 
-Include:
+Random generation identifier:
+{random_id}
+
+INSTRUCTIONS:
+
+1. Generate a fresh reasoning practice set.
+2. Do not restrict the number of questions to a fixed count.
+3. Generate questions based on the student's request.
+4. If the student requests a particular topic, focus on it.
+5. If the student asks for more questions, generate new questions.
+6. Give four multiple-choice options.
+7. Provide the answer key separately.
+8. Explain the correct answer clearly.
+9. Use simple English.
+
+Topics may include:
 - Number Series
 - Letter Series
 - Coding and Decoding
@@ -552,25 +605,21 @@ Include:
 - Analogy
 - Classification
 - Logical Puzzles
-
-Instructions:
-1. Give numbered multiple-choice questions.
-2. Include four options per question.
-3. Give the answer key separately.
-4. Explain each answer briefly.
-5. Ensure the answers are correct.
+- Seating Arrangement
+- Syllogisms
 """
 
     answer = generate_ai_response(
         prompt,
-        max_tokens=2200
+        max_tokens=3500
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Reasoning Practice",
-            difficulty,
+            user_request,
             answer
         )
 
@@ -578,45 +627,126 @@ Instructions:
 
 
 # =========================================================
-# CODING PRACTICE
+# CODING PRACTICE - GENERATE QUESTION
 # =========================================================
 
-def coding_practice(subject, difficulty, number_of_questions, auth_data):
+def generate_coding_question(subject, difficulty, auth_data):
 
-    number_of_questions = int(number_of_questions)
+    random_id = uuid.uuid4().hex[:8]
 
     prompt = f"""
-You are a coding interview trainer.
+You are an expert coding interview question setter.
 
-Programming language or subject: {subject}
-Difficulty: {difficulty}
+Generate ONE fresh and random coding challenge.
 
-Generate {number_of_questions} coding interview problems.
+Programming Language:
+{subject}
 
-For every problem include:
-1. Problem title.
-2. Problem statement.
-3. Input format.
-4. Output format.
-5. Sample input.
-6. Sample output.
-7. Explanation of the sample.
+Difficulty:
+{difficulty}
 
-Do not provide the solution immediately.
-At the end, provide a separate solution section with clear explanations.
-Use valid code for the selected programming language.
+Random generation identifier:
+{random_id}
+
+IMPORTANT:
+
+1. Generate only ONE coding problem.
+2. Do not give the solution.
+3. Do not show the complete code.
+4. Give a clear problem statement.
+5. Give input format.
+6. Give output format.
+7. Give sample input.
+8. Give sample output.
+9. Explain the sample output.
+10. Include important constraints.
+11. Make sure the question is solvable.
+12. Use the selected programming language.
+
+End with:
+"Write your solution in the answer box and click Evaluate My Code."
+"""
+
+    question = generate_ai_response(
+        prompt,
+        max_tokens=1400
+    )
+
+    if not question.startswith("Error:"):
+
+        save_user_activity(
+            auth_data,
+            "Coding Practice - Question",
+            subject + " - " + difficulty,
+            question
+        )
+
+    return question
+
+
+# =========================================================
+# CODING PRACTICE - EVALUATE SOLUTION
+# =========================================================
+
+def evaluate_coding_solution(
+    coding_question,
+    student_code,
+    subject,
+    auth_data
+):
+
+    if not coding_question:
+        return "Generate a coding question first."
+
+    if not student_code or not student_code.strip():
+        return "Please write your code in the solution box."
+
+    prompt = f"""
+You are an expert programming interviewer and code reviewer.
+
+PROGRAMMING LANGUAGE:
+{subject}
+
+CODING QUESTION:
+{coding_question}
+
+STUDENT'S SOLUTION:
+{student_code}
+
+Evaluate the student's solution carefully.
+
+Provide:
+
+1. Score out of 10.
+2. Is the solution logically correct?
+3. Syntax errors, if any.
+4. Logical errors, if any.
+5. Edge cases the student should consider.
+6. Time complexity.
+7. Space complexity.
+8. Suggestions to improve the code.
+9. Corrected complete solution.
+10. Explanation of the corrected solution.
+
+IMPORTANT:
+- Evaluate according to the actual problem.
+- Do not give a high score to incorrect code.
+- Do not claim that code was executed.
+- If code is incomplete, explain what is missing.
+- Use simple English.
 """
 
     answer = generate_ai_response(
         prompt,
-        max_tokens=2400
+        max_tokens=2500
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
-            "Coding Practice",
-            subject + " - " + difficulty,
+            "Coding Practice - Evaluation",
+            coding_question,
             answer
         )
 
@@ -676,6 +806,7 @@ Only make recommendations based on the provided resume.
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Resume Assistant",
@@ -687,45 +818,72 @@ Only make recommendations based on the provided resume.
 
 
 # =========================================================
-# MOCK INTERVIEW
+# MOCK INTERVIEW - GENERATE QUESTION
 # =========================================================
 
 def start_mock_interview(subject, difficulty, auth_data):
 
+    random_id = uuid.uuid4().hex[:8]
+
     prompt = f"""
 You are a professional placement interviewer.
 
-Conduct a mock interview.
+Conduct a realistic mock interview.
 
-Subject: {subject}
-Difficulty: {difficulty}
+Subject:
+{subject}
 
-Generate ONE interview question only.
+Difficulty:
+{difficulty}
 
-Do not give the answer.
-Wait for the candidate's response.
+Random generation identifier:
+{random_id}
+
+Generate ONE fresh interview question only.
+
+IMPORTANT:
+- Ask only one question.
+- Do not give the answer.
+- Do not give hints.
+- Do not evaluate yet.
+- Make the question suitable for the selected subject and difficulty.
+- Wait for the candidate to answer.
+
+Display only the interview question.
 """
 
-    answer = generate_ai_response(
+    question = generate_ai_response(
         prompt,
         max_tokens=700
     )
 
-    if not answer.startswith("Error:"):
+    if not question.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Mock Interview",
             subject,
-            answer
+            question
         )
 
-    return answer
+    return question
 
 
-def evaluate_mock_interview(question, candidate_answer, auth_data):
+# =========================================================
+# MOCK INTERVIEW - EVALUATE ANSWER
+# =========================================================
 
-    if not question or not candidate_answer:
-        return "Please provide both the question and your answer."
+def evaluate_mock_interview(
+    question,
+    candidate_answer,
+    auth_data
+):
+
+    if not question or not question.strip():
+        return "Please generate an interview question first."
+
+    if not candidate_answer or not candidate_answer.strip():
+        return "Please enter your interview answer."
 
     prompt = f"""
 You are a professional technical interviewer.
@@ -758,6 +916,7 @@ Use simple English.
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Mock Interview Evaluation",
@@ -811,6 +970,7 @@ Be accurate and constructive.
     )
 
     if not answer.startswith("Error:"):
+
         save_user_activity(
             auth_data,
             "Technical Answer Evaluation",
@@ -848,11 +1008,12 @@ def extract_pdf_text(file):
         return ""
 
     try:
-        reader = PdfReader(file.name)
 
+        reader = PdfReader(file.name)
         pages = []
 
         for page in reader.pages:
+
             content = page.extract_text()
 
             if content:
@@ -885,7 +1046,9 @@ def pdf_question_answer(file, question, auth_data):
     if not API_KEY:
         return "Gemini API key is missing."
 
-    temp_directory = tempfile.mkdtemp(prefix="placement_rag_")
+    temp_directory = tempfile.mkdtemp(
+        prefix="placement_rag_"
+    )
 
     try:
 
@@ -948,6 +1111,7 @@ INSTRUCTIONS:
         )
 
         if not answer.startswith("Error:"):
+
             save_user_activity(
                 auth_data,
                 "PDF Based Q&A",
@@ -958,10 +1122,13 @@ INSTRUCTIONS:
         return answer
 
     except Exception as error:
+
         print("PDF Q&A Error:", error)
+
         return "Unable to process this PDF. Check the document and try again."
 
     finally:
+
         shutil.rmtree(
             temp_directory,
             ignore_errors=True
@@ -980,6 +1147,7 @@ def signup_action(email, password):
     )
 
     if auth_data:
+
         return (
             auth_data,
             gr.update(visible=False),
@@ -1003,6 +1171,7 @@ def login_action(email, password):
     )
 
     if auth_data:
+
         return (
             auth_data,
             gr.update(visible=False),
@@ -1057,11 +1226,14 @@ def update_fields(selected_mode):
         or is_mock
     )
 
-    show_question_count = (
+    show_practice_request = (
         is_aptitude
         or is_reasoning
-        or is_coding
     )
+
+    show_coding_question = is_coding
+    show_coding_solution = is_coding
+    show_coding_evaluate = is_coding
 
     return (
 
@@ -1086,7 +1258,7 @@ def update_fields(selected_mode):
         ),
 
         gr.update(
-            visible=show_question_count
+            visible=show_practice_request
         ),
 
         gr.update(
@@ -1115,6 +1287,18 @@ def update_fields(selected_mode):
 
         gr.update(
             visible=is_technical
+        ),
+
+        gr.update(
+            visible=show_coding_question
+        ),
+
+        gr.update(
+            visible=show_coding_solution
+        ),
+
+        gr.update(
+            visible=show_coding_evaluate
         )
     )
 
@@ -1130,11 +1314,13 @@ def run_assistant(
     resume_file,
     difficulty,
     subject,
-    number_of_questions,
+    practice_request,
     interview_question,
     interview_answer,
     audio_file,
     technical_answers,
+    coding_question,
+    coding_solution,
     auth_data
 ):
 
@@ -1142,12 +1328,14 @@ def run_assistant(
         return "Please login before using the assistant."
 
     if mode == "Concept Explanation":
+
         return concept_explanation(
             question,
             auth_data
         )
 
     elif mode == "Technical Interview":
+
         return technical_interview(
             subject,
             difficulty,
@@ -1155,34 +1343,38 @@ def run_assistant(
         )
 
     elif mode == "Aptitude Practice":
+
         return aptitude_practice(
+            practice_request,
             difficulty,
-            number_of_questions,
             auth_data
         )
 
     elif mode == "Reasoning Practice":
+
         return reasoning_practice(
+            practice_request,
             difficulty,
-            number_of_questions,
             auth_data
         )
 
     elif mode == "Coding Practice":
-        return coding_practice(
+
+        return generate_coding_question(
             subject,
             difficulty,
-            number_of_questions,
             auth_data
         )
 
     elif mode == "Resume Assistant":
+
         return resume_assistant(
             resume_file,
             auth_data
         )
 
     elif mode == "Mock Interview":
+
         return start_mock_interview(
             subject,
             difficulty,
@@ -1190,6 +1382,7 @@ def run_assistant(
         )
 
     elif mode == "PDF Based Q&A":
+
         return pdf_question_answer(
             pdf_file,
             question,
@@ -1321,6 +1514,7 @@ with gr.Blocks(
     ) as dashboard:
 
         with gr.Row():
+
             gr.Markdown("## Placement Preparation Dashboard")
 
             logout_button = gr.Button(
@@ -1359,7 +1553,7 @@ with gr.Blocks(
         )
 
         # -------------------------------------------------
-        # QUESTION INPUT
+        # CONCEPT / PDF QUESTION
         # -------------------------------------------------
 
         question_input = gr.Textbox(
@@ -1430,15 +1624,16 @@ with gr.Blocks(
         )
 
         # -------------------------------------------------
-        # NUMBER OF QUESTIONS
+        # APTITUDE / REASONING REQUEST BOX
         # -------------------------------------------------
 
-        number_input = gr.Slider(
-            minimum=1,
-            maximum=15,
-            value=5,
-            step=1,
-            label="Number of Questions",
+        practice_request_input = gr.Textbox(
+            label="What do you want to practice?",
+            placeholder=(
+                "Example: Give me percentage questions. "
+                "Or: Generate more difficult questions."
+            ),
+            lines=3,
             visible=False
         )
 
@@ -1447,9 +1642,10 @@ with gr.Blocks(
         # -------------------------------------------------
 
         interview_question_input = gr.Textbox(
-            label="Interview Question",
-            placeholder="The generated question will appear here.",
-            lines=3,
+            label="Generated Interview Question",
+            placeholder="Click Generate AI Response to get a question.",
+            lines=4,
+            interactive=False,
             visible=False
         )
 
@@ -1492,7 +1688,36 @@ with gr.Blocks(
         )
 
         # -------------------------------------------------
-        # SUBMIT
+        # CODING PRACTICE FIELDS
+        # -------------------------------------------------
+
+        coding_question_input = gr.Textbox(
+            label="AI Generated Coding Question",
+            placeholder="Click Generate AI Response to get a coding challenge.",
+            lines=9,
+            interactive=False,
+            visible=False
+        )
+
+        coding_solution_input = gr.Textbox(
+            label="Write Your Code Here",
+            placeholder="Write your complete solution here...",
+            lines=12,
+            visible=False
+        )
+
+        evaluate_coding_button = gr.Button(
+            "Evaluate My Code",
+            variant="primary",
+            visible=False
+        )
+
+        coding_feedback_output = gr.Markdown(
+            visible=False
+        )
+
+        # -------------------------------------------------
+        # MAIN GENERATE BUTTON
         # -------------------------------------------------
 
         submit_button = gr.Button(
@@ -1560,14 +1785,17 @@ with gr.Blocks(
             resume_upload,
             difficulty_input,
             subject_input,
-            number_input,
+            practice_request_input,
             interview_question_input,
             interview_answer_input,
             audio_upload,
             evaluate_mock_button,
             technical_answers_input,
             evaluate_technical_button,
-            technical_feedback_output
+            technical_feedback_output,
+            coding_question_input,
+            coding_solution_input,
+            evaluate_coding_button
         ]
     )
 
@@ -1575,8 +1803,60 @@ with gr.Blocks(
     # MAIN AI GENERATION EVENT
     # =====================================================
 
+    def generate_and_display(
+        mode_value,
+        question,
+        pdf_file,
+        resume_file,
+        difficulty,
+        subject,
+        practice_request,
+        interview_answer,
+        audio_file,
+        technical_answers,
+        coding_question,
+        coding_solution,
+        auth_data
+    ):
+
+        result = run_assistant(
+            mode_value,
+            question,
+            pdf_file,
+            resume_file,
+            difficulty,
+            subject,
+            practice_request,
+            "",
+            interview_answer,
+            audio_file,
+            technical_answers,
+            coding_question,
+            coding_solution,
+            auth_data
+        )
+
+        if mode_value == "Mock Interview":
+
+            return (
+                result,
+                result
+            )
+
+        if mode_value == "Coding Practice":
+
+            return (
+                result,
+                result
+            )
+
+        return (
+            "",
+            result
+        )
+
     submit_button.click(
-        fn=run_assistant,
+        fn=generate_and_display,
         inputs=[
             mode,
             question_input,
@@ -1584,18 +1864,22 @@ with gr.Blocks(
             resume_upload,
             difficulty_input,
             subject_input,
-            number_input,
-            interview_question_input,
+            practice_request_input,
             interview_answer_input,
             audio_upload,
             technical_answers_input,
+            coding_question_input,
+            coding_solution_input,
             auth_state
         ],
-        outputs=[output]
+        outputs=[
+            interview_question_input,
+            output
+        ]
     )
 
     # =====================================================
-    # MOCK INTERVIEW EVALUATION EVENT
+    # MOCK INTERVIEW EVALUATION
     # =====================================================
 
     evaluate_mock_button.click(
@@ -1609,7 +1893,7 @@ with gr.Blocks(
     )
 
     # =====================================================
-    # TECHNICAL INTERVIEW EVALUATION EVENT
+    # TECHNICAL ANSWER EVALUATION
     # =====================================================
 
     evaluate_technical_button.click(
@@ -1620,6 +1904,21 @@ with gr.Blocks(
             auth_state
         ],
         outputs=[technical_feedback_output]
+    )
+
+    # =====================================================
+    # CODING SOLUTION EVALUATION
+    # =====================================================
+
+    evaluate_coding_button.click(
+        fn=evaluate_coding_solution,
+        inputs=[
+            coding_question_input,
+            coding_solution_input,
+            subject_input,
+            auth_state
+        ],
+        outputs=[coding_feedback_output]
     )
 
     # =====================================================
