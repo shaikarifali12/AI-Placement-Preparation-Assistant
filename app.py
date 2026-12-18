@@ -12,7 +12,9 @@ Original file is located at
 print("Libraries installed successfully!")
 
 from google import genai
-from google.colab import userdata
+import os
+
+api_key = os.environ.get("GEMINI_API_KEY")
 
 api_key = userdata.get("API_KEY2")
 
