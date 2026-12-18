@@ -1,12 +1,14 @@
 
 import os
 import uuid
-from datetime import datetime, timezone
-
-import gradio as gr
+import tempfile
+import shutil
 import requests
+import gradio as gr
 
+from datetime import datetime, timezone
 from google import genai
+
 from pypdf import PdfReader
 from docx import Document
 
@@ -15,306 +17,333 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_community.vectorstores import Chroma
 
 
-# ============================================================
+# =========================================================
 # CONFIGURATION
-# ============================================================
+# =========================================================
 
 API_KEY = (
     os.environ.get("GEMINI_API_KEY")
     or os.environ.get("API_KEY2")
 )
 
+MODEL_NAME = os.environ.get(
+    "GEMINI_MODEL",
+    "gemini-3.5-flash-lite"
+)
+
 FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID")
 FIREBASE_PROJECT_KEY = os.environ.get("FIREBASE_PROJECT_KEY")
 
-MODEL_NAME = "gemini-2.5-flash"
+client = None
 
-if not API_KEY:
-    raise RuntimeError(
-        "Gemini API key missing. Add GEMINI_API_KEY or API_KEY2 "
-        "in Render Environment."
-    )
-
-client = genai.Client(api_key=API_KEY)
-
-FIREBASE_AUTH_URL = (
-    "https://identitytoolkit.googleapis.com/v1/accounts"
-)
+if API_KEY:
+    client = genai.Client(api_key=API_KEY)
 
 
-# ============================================================
-# FIREBASE AUTHENTICATION
-# ============================================================
+# =========================================================
+# GENERAL HELPERS
+# =========================================================
 
-def firebase_auth(email, password, action):
+def current_time():
+    return datetime.now(timezone.utc).isoformat()
 
-    email = (email or "").strip()
 
-    if not FIREBASE_PROJECT_ID or not FIREBASE_PROJECT_KEY:
-        return None, "Firebase environment variables are missing."
+def safe_error_message(error):
+    message = str(error)
 
-    if not email or not password:
-        return None, "Please enter your email and password."
+    if "429" in message or "RESOURCE_EXHAUSTED" in message:
+        return "Gemini request limit reached. Please wait and try again."
 
-    if len(password) < 6:
-        return None, "Password must contain at least 6 characters."
-
-    endpoint = (
-        "signUp" if action == "signup"
-        else "signInWithPassword"
-    )
-
-    url = (
-        f"{FIREBASE_AUTH_URL}:{endpoint}"
-        f"?key={FIREBASE_PROJECT_KEY}"
-    )
-
-    try:
-        response = requests.post(
-            url,
-            json={
-                "email": email,
-                "password": password,
-                "returnSecureToken": True
-            },
-            timeout=20
+    if "404" in message or "NOT_FOUND" in message:
+        return (
+            "Gemini model not found. Check the model available in "
+            "Google AI Studio and set GEMINI_MODEL in Render."
         )
 
-        data = response.json()
+    if "401" in message or "403" in message:
+        return "API authentication failed. Please check your API key."
 
-        if response.status_code != 200:
-
-            error = data.get(
-                "error", {}
-            ).get("message", "Authentication failed.")
-
-            friendly_errors = {
-                "EMAIL_EXISTS":
-                    "This email already has an account. Please log in.",
-
-                "EMAIL_NOT_FOUND":
-                    "Account not found. Please create an account.",
-
-                "INVALID_PASSWORD":
-                    "Incorrect email or password.",
-
-                "INVALID_LOGIN_CREDENTIALS":
-                    "Incorrect email or password.",
-
-                "WEAK_PASSWORD":
-                    "Password must contain at least 6 characters.",
-
-                "INVALID_EMAIL":
-                    "Please enter a valid email address.",
-
-                "TOO_MANY_ATTEMPTS_TRY_LATER":
-                    "Too many attempts. Please try again later.",
-
-                "OPERATION_NOT_ALLOWED":
-                    "Enable Email/Password in Firebase Authentication."
-            }
-
-            return None, friendly_errors.get(error, error)
-
-        auth_data = {
-            "uid": data["localId"],
-            "email": data["email"],
-            "token": data["idToken"]
-        }
-
-        return auth_data, (
-            "Successfully logged in: " + data["email"]
-        )
-
-    except requests.RequestException:
-        return None, "Could not connect to Firebase. Try again."
-
-    except (KeyError, ValueError):
-        return None, "Invalid Firebase response. Check configuration."
-
-    except Exception:
-        return None, "Authentication failed. Please try again."
+    return "Something went wrong. Please try again."
 
 
-def firebase_signup(email, password):
-
-    auth_data, message = firebase_auth(
-        email, password, "signup"
-    )
-
-    if auth_data:
-        message = "Account created successfully! Welcome."
-
-    return auth_data, message, gr.update(visible=bool(auth_data)), gr.update(
-        visible=not bool(auth_data)
-    )
-
-
-def firebase_login(email, password):
-
-    auth_data, message = firebase_auth(
-        email, password, "login"
-    )
-
-    return (
-        auth_data,
-        message,
-        gr.update(visible=bool(auth_data)),
-        gr.update(visible=not bool(auth_data))
-    )
-
-
-def firebase_logout():
-
-    return (
-        None,
-        "You have logged out successfully.",
-        gr.update(visible=False),
-        gr.update(visible=True)
-    )
-
-
-# ============================================================
-# LOGIN CHECK
-# ============================================================
-
-def is_logged_in(auth_data):
-
-    return (
-        isinstance(auth_data, dict)
-        and bool(auth_data.get("uid"))
-        and bool(auth_data.get("token"))
-    )
-
-
-# ============================================================
-# FIRESTORE ACTIVITY STORAGE
-# ============================================================
-
-def save_user_activity(auth_data, mode, question, result):
-
-    if not is_logged_in(auth_data):
-        return False, "Please log in first."
-
-    if not FIREBASE_PROJECT_ID:
-        return False, "Firebase project ID is missing."
-
-    uid = auth_data["uid"]
-    token = auth_data["token"]
-
-    document_id = uuid.uuid4().hex
-
-    url = (
-        "https://firestore.googleapis.com/v1/projects/"
-        f"{FIREBASE_PROJECT_ID}/databases/(default)/documents/"
-        f"users/{uid}/activity/{document_id}"
-    )
-
-    payload = {
-        "fields": {
-            "mode": {
-                "stringValue": str(mode or "")
-            },
-            "question": {
-                "stringValue": str(question or "")[:5000]
-            },
-            "result": {
-                "stringValue": str(result or "")[:10000]
-            },
-            "createdAt": {
-                "timestampValue": datetime.now(
-                    timezone.utc
-                ).isoformat().replace("+00:00", "Z")
-            }
-        }
-    }
-
-    try:
-        response = requests.patch(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json"
-            },
-            json=payload,
-            timeout=20
-        )
-
-        if response.status_code == 200:
-            return True, "Activity saved."
-
-        try:
-            message = response.json().get(
-                "error", {}
-            ).get("message", response.text)
-        except ValueError:
-            message = response.text
-
-        return False, "Firestore error: " + message
-
-    except requests.RequestException:
-        return False, "Could not connect to Firestore."
-
-
-# ============================================================
-# GEMINI AI RESPONSE
-# ============================================================
-
-def generate_ai_response(prompt, max_output_tokens=3000):
+def generate_ai_response(prompt, max_tokens=1800):
+    if not API_KEY or client is None:
+        return "Error: Gemini API key is missing. Add API_KEY2 or GEMINI_API_KEY in Render."
 
     try:
         response = client.models.generate_content(
             model=MODEL_NAME,
             contents=prompt,
             config={
-                "max_output_tokens": max_output_tokens,
-                "temperature": 0.7
+                "max_output_tokens": max_tokens
             }
         )
 
-        return (
-            response.text
-            or "The AI did not return an answer."
-        )
+        if response and response.text:
+            return response.text
+
+        return "The AI did not return a response. Please try again."
 
     except Exception as error:
-
-        message = str(error)
-
-        if "429" in message or "RESOURCE_EXHAUSTED" in message:
-            return "Gemini API usage limit reached. Try again later."
-
-        if "503" in message or "UNAVAILABLE" in message:
-            return "AI service is busy. Please try again."
-
-        return "AI error: " + message
+        print("Gemini Error:", error)
+        return safe_error_message(error)
 
 
-# ============================================================
-# RESUME READER
-# ============================================================
+# =========================================================
+# FIREBASE AUTHENTICATION
+# =========================================================
 
-def read_resume(file_path):
+def firebase_auth(email, password, action):
 
-    if not file_path:
+    if not FIREBASE_PROJECT_KEY:
+        return None, "Firebase Project Key is missing."
+
+    if not email or not password:
+        return None, "Please enter your email and password."
+
+    if action == "signup" and len(password) < 6:
+        return None, "Password must contain at least 6 characters."
+
+    if action == "signup":
+        endpoint = "signUp"
+    else:
+        endpoint = "signInWithPassword"
+
+    url = (
+        "https://identitytoolkit.googleapis.com/v1/accounts:"
+        + endpoint
+        + "?key="
+        + FIREBASE_PROJECT_KEY
+    )
+
+    payload = {
+        "email": email.strip(),
+        "password": password,
+        "returnSecureToken": True
+    }
+
+    try:
+        response = requests.post(
+            url,
+            json=payload,
+            timeout=20
+        )
+
+        data = response.json()
+
+        if response.status_code != 200:
+            error_code = data.get("error", {}).get("message", "")
+
+            messages = {
+                "EMAIL_EXISTS": "This email is already registered.",
+                "INVALID_EMAIL": "Please enter a valid email address.",
+                "INVALID_LOGIN_CREDENTIALS": "Incorrect email or password.",
+                "EMAIL_NOT_FOUND": "No account found with this email.",
+                "INVALID_PASSWORD": "Incorrect password.",
+                "WEAK_PASSWORD": "Password must contain at least 6 characters.",
+                "USER_DISABLED": "This account has been disabled."
+            }
+
+            return None, messages.get(
+                error_code,
+                "Authentication failed. Please check your details."
+            )
+
+        auth_data = {
+            "uid": data.get("localId"),
+            "email": data.get("email"),
+            "token": data.get("idToken"),
+            "refresh_token": data.get("refreshToken"),
+            "expires_in": data.get("expiresIn")
+        }
+
+        if not auth_data["uid"] or not auth_data["token"]:
+            return None, "Firebase authentication response was incomplete."
+
+        return auth_data, "Success"
+
+    except requests.RequestException as error:
+        print("Firebase Authentication Error:", error)
+        return None, "Unable to connect to Firebase. Please try again."
+
+
+def firebase_signup(email, password):
+    return firebase_auth(email, password, "signup")
+
+
+def firebase_login(email, password):
+    return firebase_auth(email, password, "login")
+
+
+def firebase_logout():
+    return None
+
+
+def is_logged_in(auth_data):
+    return bool(
+        auth_data
+        and auth_data.get("uid")
+        and auth_data.get("token")
+    )
+
+
+# =========================================================
+# FIREBASE TOKEN REFRESH
+# =========================================================
+
+def refresh_firebase_token(auth_data):
+
+    if not auth_data or not auth_data.get("refresh_token"):
+        return False
+
+    url = (
+        "https://securetoken.googleapis.com/v1/token?key="
+        + FIREBASE_PROJECT_KEY
+    )
+
+    payload = {
+        "grant_type": "refresh_token",
+        "refresh_token": auth_data["refresh_token"]
+    }
+
+    try:
+        response = requests.post(
+            url,
+            data=payload,
+            timeout=20
+        )
+
+        data = response.json()
+
+        if response.status_code != 200:
+            print("Firebase Token Refresh Error:", data)
+            return False
+
+        auth_data["token"] = data.get("id_token")
+        auth_data["refresh_token"] = data.get(
+            "refresh_token",
+            auth_data["refresh_token"]
+        )
+
+        return bool(auth_data.get("token"))
+
+    except requests.RequestException as error:
+        print("Token Refresh Error:", error)
+        return False
+
+
+# =========================================================
+# FIREBASE ACTIVITY STORAGE
+# =========================================================
+
+def save_user_activity(auth_data, mode, question, result):
+
+    if not is_logged_in(auth_data):
+        return False
+
+    if not FIREBASE_PROJECT_ID:
+        print("Firebase Project ID is missing.")
+        return False
+
+    if not FIREBASE_PROJECT_KEY:
+        print("Firebase Project Key is missing.")
+        return False
+
+    document_id = str(uuid.uuid4())
+
+    url = (
+        "https://firestore.googleapis.com/v1/projects/"
+        + FIREBASE_PROJECT_ID
+        + "/databases/(default)/documents/users/"
+        + auth_data["uid"]
+        + "/activity/"
+        + document_id
+    )
+
+    payload = {
+        "fields": {
+            "mode": {
+                "stringValue": str(mode)
+            },
+            "question": {
+                "stringValue": str(question)[:5000]
+            },
+            "result": {
+                "stringValue": str(result)[:10000]
+            },
+            "createdAt": {
+                "timestampValue": current_time()
+            }
+        }
+    }
+
+    headers = {
+        "Authorization": "Bearer " + auth_data["token"],
+        "Content-Type": "application/json"
+    }
+
+    try:
+        response = requests.patch(
+            url,
+            headers=headers,
+            json=payload,
+            timeout=20
+        )
+
+        if response.status_code in (401, 403):
+            if refresh_firebase_token(auth_data):
+                headers["Authorization"] = (
+                    "Bearer " + auth_data["token"]
+                )
+
+                response = requests.patch(
+                    url,
+                    headers=headers,
+                    json=payload,
+                    timeout=20
+                )
+
+        if response.status_code not in (200, 201):
+            print("Firestore Error:", response.text)
+            return False
+
+        return True
+
+    except requests.RequestException as error:
+        print("Firestore Storage Error:", error)
+        return False
+
+
+# =========================================================
+# DOCUMENT READER
+# =========================================================
+
+def read_document(file):
+
+    if file is None:
         return ""
 
-    extension = os.path.splitext(file_path)[1].lower()
+    path = file.name if hasattr(file, "name") else str(file)
+
+    extension = os.path.splitext(path)[1].lower()
 
     try:
 
         if extension == ".pdf":
+            reader = PdfReader(path)
 
-            reader = PdfReader(file_path)
+            text_content = []
 
-            return "\n".join(
-                page.extract_text() or ""
-                for page in reader.pages
-            )
+            for page in reader.pages:
+                page_text = page.extract_text()
+
+                if page_text:
+                    text_content.append(page_text)
+
+            return "\n".join(text_content)
 
         elif extension == ".docx":
-
-            document = Document(file_path)
+            document = Document(path)
 
             return "\n".join(
                 paragraph.text
@@ -322,85 +351,581 @@ def read_resume(file_path):
             )
 
         elif extension == ".txt":
-
             with open(
-                file_path,
+                path,
                 "r",
-                encoding="utf-8"
-            ) as file:
+                encoding="utf-8",
+                errors="ignore"
+            ) as file_object:
+                return file_object.read()
 
-                return file.read()
-
-        return "Unsupported file. Upload PDF, DOCX or TXT."
+        return "Unsupported file format."
 
     except Exception as error:
+        print("Document Reading Error:", error)
+        return "Unable to read this document."
 
-        return "Unable to read resume: " + str(error)
+
+# =========================================================
+# CONCEPT EXPLANATION
+# =========================================================
+
+def build_concept_prompt(question):
+
+    return f"""
+You are an expert programming and placement preparation tutor.
+
+Explain the student's question accurately and clearly.
+
+STUDENT QUESTION:
+{question}
+
+INSTRUCTIONS:
+
+1. Understand exactly what the student is asking.
+2. Do not give unrelated information.
+3. Use simple English.
+4. Explain difficult ideas step by step.
+5. Use practical examples where useful.
+6. Keep the answer focused on the question.
+
+If the student asks for a definition:
+- Give the definition.
+- Explain it in simple words.
+- Give an example.
+- Mention important uses.
+
+If the student asks for a program:
+- Give complete runnable code.
+- Explain the logic.
+- Show sample input if applicable.
+- Show the correct output.
+- Explain the output.
+
+If the student asks to debug code:
+- Identify the error.
+- Explain why it happens.
+- Give corrected code where necessary.
+
+If the student asks for a comparison:
+- Explain both concepts.
+- Give a comparison table.
+- Add a simple example.
+
+Use headings and numbered steps.
+Do not invent outputs or claim code was executed.
+"""
 
 
-# ============================================================
-# PDF QUESTION ANSWERING
-# ============================================================
-
-def rag_answer_from_pdf(question, pdf_file):
-
-    if not pdf_file:
-        return "Please upload a PDF first."
+def concept_explanation(question, auth_data):
 
     if not question or not question.strip():
         return "Please enter your question."
 
-    vector_db = None
+    prompt = build_concept_prompt(question)
 
-    try:
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=2200
+    )
 
-        reader = PdfReader(pdf_file)
-
-        pdf_text = "\n".join(
-            page.extract_text() or ""
-            for page in reader.pages
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Concept Explanation",
+            question,
+            answer
         )
 
-        if not pdf_text.strip():
-            return "No readable text found in this PDF."
+    return answer
+
+
+# =========================================================
+# TECHNICAL INTERVIEW
+# =========================================================
+
+def technical_interview(subject, difficulty, auth_data):
+
+    prompt = f"""
+You are a technical interviewer.
+
+Prepare 5 technical interview questions.
+
+Subject: {subject}
+Difficulty: {difficulty}
+
+For each question:
+1. Give the question.
+2. Give a short, accurate model answer.
+3. Include a simple example if needed.
+
+Use simple English.
+Organize the response clearly.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=1800
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Technical Interview",
+            subject + " - " + difficulty,
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# APTITUDE PRACTICE
+# =========================================================
+
+def aptitude_practice(difficulty, number_of_questions, auth_data):
+
+    number_of_questions = int(number_of_questions)
+
+    prompt = f"""
+You are an aptitude exam question setter.
+
+Generate {number_of_questions} aptitude questions.
+
+Difficulty: {difficulty}
+
+Include topics such as:
+- Simple Interest
+- Compound Interest
+- Percentages
+- Profit and Loss
+- Time and Work
+- Time, Speed and Distance
+- Average
+- Ratio and Proportion
+
+Instructions:
+1. Give numbered questions.
+2. Do not show answers immediately.
+3. Use multiple-choice options.
+4. At the end, provide a separate answer key with short explanations.
+5. Ensure the answers are mathematically correct.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=2200
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Aptitude Practice",
+            difficulty,
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# REASONING PRACTICE
+# =========================================================
+
+def reasoning_practice(difficulty, number_of_questions, auth_data):
+
+    number_of_questions = int(number_of_questions)
+
+    prompt = f"""
+You are a logical reasoning trainer.
+
+Generate {number_of_questions} reasoning questions.
+
+Difficulty: {difficulty}
+
+Include:
+- Number Series
+- Letter Series
+- Coding and Decoding
+- Blood Relations
+- Direction Sense
+- Analogy
+- Classification
+- Logical Puzzles
+
+Instructions:
+1. Give numbered multiple-choice questions.
+2. Include four options per question.
+3. Give the answer key separately.
+4. Explain each answer briefly.
+5. Ensure the answers are correct.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=2200
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Reasoning Practice",
+            difficulty,
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# CODING PRACTICE
+# =========================================================
+
+def coding_practice(subject, difficulty, number_of_questions, auth_data):
+
+    number_of_questions = int(number_of_questions)
+
+    prompt = f"""
+You are a coding interview trainer.
+
+Programming language or subject: {subject}
+Difficulty: {difficulty}
+
+Generate {number_of_questions} coding interview problems.
+
+For every problem include:
+1. Problem title.
+2. Problem statement.
+3. Input format.
+4. Output format.
+5. Sample input.
+6. Sample output.
+7. Explanation of the sample.
+
+Do not provide the solution immediately.
+At the end, provide a separate solution section with clear explanations.
+Use valid code for the selected programming language.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=2400
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Coding Practice",
+            subject + " - " + difficulty,
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# RESUME ASSISTANT
+# =========================================================
+
+def resume_assistant(file, auth_data):
+
+    if file is None:
+        return "Please upload your resume."
+
+    resume_text = read_document(file)
+
+    if not resume_text or resume_text.startswith("Unable"):
+        return "Could not read your resume."
+
+    if resume_text.startswith("Unsupported"):
+        return resume_text
+
+    if not resume_text.strip():
+        return "No readable text was found in the document."
+
+    prompt = f"""
+You are an experienced resume reviewer.
+
+Review the following resume.
+
+RESUME CONTENT:
+{resume_text[:15000]}
+
+Provide:
+
+1. Resume Summary
+2. Skills Identified
+3. Education Review
+4. Projects Review
+5. Strengths
+6. Areas to Improve
+7. Grammar and Formatting Suggestions
+8. ATS-Friendly Suggestions
+9. Recommended Technical Skills
+10. Overall Improvement Plan
+
+Use simple English.
+
+Do not invent qualifications, achievements, or experience.
+Only make recommendations based on the provided resume.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=2200
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Resume Assistant",
+            "Resume Review",
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# MOCK INTERVIEW
+# =========================================================
+
+def start_mock_interview(subject, difficulty, auth_data):
+
+    prompt = f"""
+You are a professional placement interviewer.
+
+Conduct a mock interview.
+
+Subject: {subject}
+Difficulty: {difficulty}
+
+Generate ONE interview question only.
+
+Do not give the answer.
+Wait for the candidate's response.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=700
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Mock Interview",
+            subject,
+            answer
+        )
+
+    return answer
+
+
+def evaluate_mock_interview(question, candidate_answer, auth_data):
+
+    if not question or not candidate_answer:
+        return "Please provide both the question and your answer."
+
+    prompt = f"""
+You are a professional technical interviewer.
+
+INTERVIEW QUESTION:
+{question}
+
+CANDIDATE ANSWER:
+{candidate_answer}
+
+Evaluate the candidate's answer.
+
+Provide:
+
+1. Score out of 10.
+2. Correctness.
+3. Important points covered.
+4. Missing points.
+5. Mistakes.
+6. Improved model answer.
+7. Suggestions for improvement.
+
+Be fair and constructive.
+Use simple English.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=1400
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Mock Interview Evaluation",
+            question,
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# TECHNICAL ANSWER EVALUATION
+# =========================================================
+
+def evaluate_technical_answers(questions, answers, auth_data):
+
+    if not questions or not answers:
+        return "Please provide the questions and your answers."
+
+    prompt = f"""
+You are an experienced technical interviewer.
+
+QUESTIONS:
+{questions}
+
+STUDENT ANSWERS:
+{answers}
+
+Evaluate each answer separately.
+
+For every question provide:
+1. Question.
+2. Student's answer summary.
+3. Correctness.
+4. Score out of 10.
+5. Missing points.
+6. Correct model answer.
+7. Improvement suggestions.
+
+At the end:
+- Calculate the total score.
+- Give the overall feedback.
+- Suggest topics to revise.
+
+Be accurate and constructive.
+"""
+
+    answer = generate_ai_response(
+        prompt,
+        max_tokens=2200
+    )
+
+    if not answer.startswith("Error:"):
+        save_user_activity(
+            auth_data,
+            "Technical Answer Evaluation",
+            questions,
+            answer
+        )
+
+    return answer
+
+
+# =========================================================
+# AUDIO ANSWER INFORMATION
+# =========================================================
+
+def audio_answer_information(audio_file):
+
+    if audio_file is None:
+        return "Please upload an audio recording."
+
+    return (
+        "Audio uploaded successfully.\n\n"
+        "This version does not perform speech-to-text transcription. "
+        "Please type your interview answer in the text box to receive "
+        "AI evaluation."
+    )
+
+
+# =========================================================
+# PDF TEXT EXTRACTION
+# =========================================================
+
+def extract_pdf_text(file):
+
+    if file is None:
+        return ""
+
+    try:
+        reader = PdfReader(file.name)
+
+        pages = []
+
+        for page in reader.pages:
+            content = page.extract_text()
+
+            if content:
+                pages.append(content)
+
+        return "\n".join(pages)
+
+    except Exception as error:
+        print("PDF Extraction Error:", error)
+        return ""
+
+
+# =========================================================
+# PDF BASED QUESTION ANSWERING
+# =========================================================
+
+def pdf_question_answer(file, question, auth_data):
+
+    if file is None:
+        return "Please upload a PDF document."
+
+    if not question or not question.strip():
+        return "Please enter your question."
+
+    pdf_text = extract_pdf_text(file)
+
+    if not pdf_text.strip():
+        return "No readable text found in this PDF."
+
+    if not API_KEY:
+        return "Gemini API key is missing."
+
+    temp_directory = tempfile.mkdtemp(prefix="placement_rag_")
+
+    try:
 
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=1000,
             chunk_overlap=150
         )
 
-        chunks = splitter.split_text(pdf_text)
+        documents = splitter.create_documents(
+            [pdf_text[:100000]]
+        )
 
-        if not chunks:
-            return "No readable content found."
+        if not documents:
+            return "Unable to process the PDF content."
 
         embeddings = GoogleGenerativeAIEmbeddings(
             model="models/gemini-embedding-001",
             google_api_key=API_KEY
         )
 
-        collection_name = "placement_" + uuid.uuid4().hex
-
-        vector_db = Chroma.from_texts(
-            texts=chunks,
+        vector_db = Chroma.from_documents(
+            documents=documents,
             embedding=embeddings,
-            collection_name=collection_name
+            persist_directory=temp_directory
         )
 
-        documents = vector_db.similarity_search(
+        relevant_docs = vector_db.similarity_search(
             question,
-            k=min(3, len(chunks))
+            k=4
         )
 
         context = "\n\n".join(
             document.page_content
-            for document in documents
+            for document in relevant_docs
         )
 
         prompt = f"""
-You are an AI Placement Preparation Assistant.
+You are a document-based study assistant.
 
-Answer the student's question using the PDF context.
+Answer the student's question using the PDF context below.
 
 PDF CONTEXT:
 {context}
@@ -408,977 +933,717 @@ PDF CONTEXT:
 STUDENT QUESTION:
 {question}
 
-Instructions:
-- Use simple English.
-- Explain step by step.
-- Give examples where useful.
-- If the PDF does not contain the answer, say so.
-- Do not invent information.
+INSTRUCTIONS:
+1. Use the PDF context as your main source.
+2. Explain in simple English.
+3. Give a clear and direct answer.
+4. If the answer is not available in the PDF, clearly say so.
+5. Do not invent information.
+6. Use examples only when helpful.
 """
 
-        return generate_ai_response(prompt)
+        answer = generate_ai_response(
+            prompt,
+            max_tokens=1800
+        )
+
+        if not answer.startswith("Error:"):
+            save_user_activity(
+                auth_data,
+                "PDF Based Q&A",
+                question,
+                answer
+            )
+
+        return answer
 
     except Exception as error:
-
-        return "PDF processing error: " + str(error)
+        print("PDF Q&A Error:", error)
+        return "Unable to process this PDF. Check the document and try again."
 
     finally:
-
-        if vector_db is not None:
-
-            try:
-                vector_db.delete_collection()
-            except Exception:
-                pass
-
-
-# ============================================================
-# MAIN PLACEMENT ASSISTANT
-# ============================================================
-
-def placement_assistant(
-    mode,
-    question,
-    resume_file,
-    pdf_file,
-    difficulty,
-    subject,
-    num_questions,
-    auth_data
-):
-
-    if not is_logged_in(auth_data):
-        return "Please log in to use this feature.", ""
-
-    question = question or ""
-
-    if mode == "PDF Based Q&A":
-
-        return rag_answer_from_pdf(
-            question, pdf_file
-        ), ""
-
-    if mode == "Resume Assistant":
-
-        resume_text = read_resume(resume_file)
-
-        if not resume_text:
-            return "Please upload your resume.", ""
-
-        if resume_text.startswith(
-            ("Unsupported", "Unable")
-        ):
-            return resume_text, ""
-
-        task = f"""
-Analyze this student's resume:
-
-{resume_text}
-
-Give:
-1. Resume score out of 10.
-2. Strengths.
-3. Missing sections.
-4. Skills and project improvements.
-5. Education improvements.
-6. Placement preparation suggestions.
-
-Do not invent qualifications or experience.
-"""
-
-    elif mode == "Concept Explanation":
-
-        if not question.strip():
-            return "Please enter a topic.", ""
-
-        task = f"""
-Explain {question} in simple English.
-
-Include:
-1. Definition.
-2. Important points.
-3. Simple examples.
-4. Real-world applications.
-5. Short summary.
-"""
-
-    elif mode == "Technical Interview":
-
-        task = f"""
-Generate exactly 5 technical interview questions about {subject}.
-
-Difficulty: {difficulty}
-
-- Include practical and conceptual questions.
-- Do not provide answers.
-- Number the questions from 1 to 5.
-- Use simple English.
-"""
-
-    elif mode == "Aptitude Practice":
-
-        count = max(1, min(int(num_questions or 5), 20))
-
-        task = f"""
-Generate exactly {count} aptitude multiple-choice questions.
-
-Difficulty: {difficulty}
-
-Cover:
-- Number system
-- Percentages
-- Profit and loss
-- Simple interest
-- Compound interest
-- Time and work
-- Speed and distance
-- Averages
-- Ratio and proportion
-- Problems on ages
-
-Give four options A, B, C and D.
-Give the correct answer and explain step by step.
-Use simple English.
-"""
-
-    elif mode == "Reasoning Practice":
-
-        count = max(1, min(int(num_questions or 5), 20))
-
-        task = f"""
-Generate exactly {count} logical reasoning questions.
-
-Difficulty: {difficulty}
-
-Cover:
-- Number series
-- Alphabet series
-- Coding and decoding
-- Blood relations
-- Direction sense
-- Analogy
-- Classification
-- Ranking
-- Syllogisms
-- Logical puzzles
-
-Give four options A, B, C and D.
-Give the correct answer and explain the reasoning.
-Use simple English.
-"""
-
-    elif mode == "Coding Practice":
-
-        count = max(1, min(int(num_questions or 5), 20))
-
-        task = f"""
-Generate exactly {count} coding practice problems in {subject}.
-
-Difficulty: {difficulty}
-
-For each problem include:
-1. Problem statement.
-2. Input and output example.
-3. Step-by-step logic.
-4. Correct code solution.
-5. Explanation.
-
-Use simple English.
-"""
-
-    elif mode == "Mock Interview":
-
-        task = f"""
-Act as a technical interviewer.
-
-Ask ONE fresh {difficulty}-level interview question
-about {subject}.
-
-Do not provide the answer.
-Wait for the candidate's response.
-"""
-
-    else:
-
-        return "Please select a valid mode.", ""
-
-    prompt = f"""
-You are an AI Placement Preparation Assistant.
-
-Selected mode: {mode}
-Topic: {question}
-Difficulty: {difficulty}
-Subject: {subject}
-
-TASK:
-{task}
-
-Instructions:
-- Use simple English.
-- Explain clearly.
-- Number questions properly.
-- Keep MCQ options separate.
-"""
-
-    result = generate_ai_response(prompt)
-
-    if mode == "Mock Interview":
-        return "", result
-
-    return result, ""
-
-
-# ============================================================
-# GENERATE AND SAVE ACTIVITY
-# ============================================================
-
-def placement_assistant_with_history(
-    mode,
-    question,
-    resume_file,
-    pdf_file,
-    difficulty,
-    subject,
-    num_questions,
-    auth_data
-):
-
-    if not is_logged_in(auth_data):
-        return "Please log in first.", ""
-
-    result, interview_question = placement_assistant(
-        mode,
-        question,
-        resume_file,
-        pdf_file,
-        difficulty,
-        subject,
-        num_questions,
-        auth_data
-    )
-
-    content_to_save = (
-        interview_question
-        if interview_question
-        else result
-    )
-
-    if content_to_save and not content_to_save.startswith(
-        ("AI error:", "PDF processing error:")
-    ):
-
-        saved, message = save_user_activity(
-            auth_data,
-            mode,
-            question,
-            content_to_save
+        shutil.rmtree(
+            temp_directory,
+            ignore_errors=True
         )
 
-        if not saved:
-            print("Activity save failed:", message)
 
-    return result, interview_question
+# =========================================================
+# AUTHENTICATION UI FUNCTIONS
+# =========================================================
 
+def signup_action(email, password):
 
-# ============================================================
-# MOCK INTERVIEW EVALUATION
-# ============================================================
+    auth_data, message = firebase_signup(
+        email,
+        password
+    )
 
-def evaluate_mock_answer(
-    interview_question,
-    text_answer,
-    audio_answer,
-    auth_data
-):
-
-    if not is_logged_in(auth_data):
-        return "Please log in to use the mock interview evaluator."
-
-    if not interview_question:
-        return "Please generate an interview question first."
-
-    if text_answer and text_answer.strip():
-
-        prompt = f"""
-You are a fair and encouraging technical interview evaluator.
-
-Interview question:
-{interview_question}
-
-Student answer:
-{text_answer}
-
-Give:
-1. Score out of 10.
-2. What is correct?
-3. What needs improvement?
-4. A correct answer in simple English.
-"""
-
-        return generate_ai_response(prompt)
-
-    if audio_answer:
-
+    if auth_data:
         return (
-            "Audio recording is received, but automatic "
-            "speech-to-text evaluation is not included. "
-            "Please type your answer."
+            auth_data,
+            gr.update(visible=False),
+            gr.update(visible=True),
+            "Account created successfully. Welcome!"
         )
 
-    return "Please type your answer."
+    return (
+        None,
+        gr.update(visible=True),
+        gr.update(visible=False),
+        message
+    )
 
 
-# ============================================================
-# TECHNICAL ANSWER EVALUATION
-# ============================================================
+def login_action(email, password):
 
-def evaluate_technical_answers(
-    questions,
-    answers,
-    auth_data
-):
+    auth_data, message = firebase_login(
+        email,
+        password
+    )
 
-    if not is_logged_in(auth_data):
-        return "Please log in to use technical evaluation."
+    if auth_data:
+        return (
+            auth_data,
+            gr.update(visible=False),
+            gr.update(visible=True),
+            "Login successful. Welcome back!"
+        )
 
-    if not questions:
-        return "Please generate technical questions first."
-
-    if not answers or not answers.strip():
-        return "Please enter your answers."
-
-    prompt = f"""
-You are an AI technical interview evaluator.
-
-Technical questions:
-{questions}
-
-Candidate answers:
-{answers}
-
-Give:
-1. Overall score out of 10.
-2. Question-wise evaluation.
-3. Correct points.
-4. Mistakes and missing concepts.
-5. Correct answers in simple English.
-6. Suggestions for improvement.
-
-Be fair and encouraging.
-"""
-
-    return generate_ai_response(prompt)
+    return (
+        None,
+        gr.update(visible=True),
+        gr.update(visible=False),
+        message
+    )
 
 
-# ============================================================
-# SHOW AND HIDE MODE FIELDS
-# ============================================================
+def logout_action():
+
+    return (
+        None,
+        gr.update(visible=True),
+        gr.update(visible=False),
+        "You have logged out successfully."
+    )
+
+
+# =========================================================
+# MODE VISIBILITY
+# =========================================================
 
 def update_fields(selected_mode):
 
-    is_resume = selected_mode == "Resume Assistant"
     is_concept = selected_mode == "Concept Explanation"
+    is_pdf = selected_mode == "PDF Based Q&A"
+    is_resume = selected_mode == "Resume Assistant"
     is_mock = selected_mode == "Mock Interview"
     is_technical = selected_mode == "Technical Interview"
-    is_rag = selected_mode == "PDF Based Q&A"
+    is_aptitude = selected_mode == "Aptitude Practice"
+    is_reasoning = selected_mode == "Reasoning Practice"
+    is_coding = selected_mode == "Coding Practice"
 
-    is_subject = selected_mode in [
-        "Technical Interview",
-        "Concept Explanation",
-        "Coding Practice",
-        "Mock Interview"
-    ]
+    show_difficulty = (
+        is_technical
+        or is_aptitude
+        or is_reasoning
+        or is_coding
+        or is_mock
+    )
 
-    is_questions = selected_mode in [
-        "Aptitude Practice",
-        "Reasoning Practice",
-        "Coding Practice"
-    ]
+    show_subject = (
+        is_technical
+        or is_coding
+        or is_mock
+    )
+
+    show_question_count = (
+        is_aptitude
+        or is_reasoning
+        or is_coding
+    )
 
     return (
-        gr.update(visible=is_concept or is_rag),
-        gr.update(visible=is_rag),
-        gr.update(visible=is_resume),
+
         gr.update(
-            visible=not (
-                is_resume or is_concept or is_mock or is_rag
-            )
+            visible=is_concept or is_pdf
         ),
-        gr.update(visible=is_subject),
-        gr.update(visible=is_questions),
-        gr.update(visible=is_mock),
-        gr.update(visible=is_mock),
-        gr.update(visible=is_mock),
-        gr.update(visible=is_mock),
-        gr.update(visible=is_technical),
-        gr.update(visible=is_technical),
-        gr.update(visible=is_technical)
+
+        gr.update(
+            visible=is_pdf
+        ),
+
+        gr.update(
+            visible=is_resume
+        ),
+
+        gr.update(
+            visible=show_difficulty
+        ),
+
+        gr.update(
+            visible=show_subject
+        ),
+
+        gr.update(
+            visible=show_question_count
+        ),
+
+        gr.update(
+            visible=is_mock
+        ),
+
+        gr.update(
+            visible=is_mock
+        ),
+
+        gr.update(
+            visible=is_mock
+        ),
+
+        gr.update(
+            visible=is_mock
+        ),
+
+        gr.update(
+            visible=is_technical
+        ),
+
+        gr.update(
+            visible=is_technical
+        ),
+
+        gr.update(
+            visible=is_technical
+        )
     )
 
 
-# ============================================================
-# DESIGN
-# ============================================================
+# =========================================================
+# MAIN SUBMIT FUNCTION
+# =========================================================
+
+def run_assistant(
+    mode,
+    question,
+    pdf_file,
+    resume_file,
+    difficulty,
+    subject,
+    number_of_questions,
+    interview_question,
+    interview_answer,
+    audio_file,
+    technical_answers,
+    auth_data
+):
+
+    if not is_logged_in(auth_data):
+        return "Please login before using the assistant."
+
+    if mode == "Concept Explanation":
+        return concept_explanation(
+            question,
+            auth_data
+        )
+
+    elif mode == "Technical Interview":
+        return technical_interview(
+            subject,
+            difficulty,
+            auth_data
+        )
+
+    elif mode == "Aptitude Practice":
+        return aptitude_practice(
+            difficulty,
+            number_of_questions,
+            auth_data
+        )
+
+    elif mode == "Reasoning Practice":
+        return reasoning_practice(
+            difficulty,
+            number_of_questions,
+            auth_data
+        )
+
+    elif mode == "Coding Practice":
+        return coding_practice(
+            subject,
+            difficulty,
+            number_of_questions,
+            auth_data
+        )
+
+    elif mode == "Resume Assistant":
+        return resume_assistant(
+            resume_file,
+            auth_data
+        )
+
+    elif mode == "Mock Interview":
+        return start_mock_interview(
+            subject,
+            difficulty,
+            auth_data
+        )
+
+    elif mode == "PDF Based Q&A":
+        return pdf_question_answer(
+            pdf_file,
+            question,
+            auth_data
+        )
+
+    return "Please select a valid feature."
+
+
+# =========================================================
+# PROFESSIONAL GRADIO UI
+# =========================================================
 
 CUSTOM_CSS = """
-:root {
-    --navy: #080d1d;
-    --purple: #8b5cf6;
-    --blue: #3b82f6;
-    --text: #eef2ff;
-}
-
 .gradio-container {
-    max-width: 1180px !important;
-    margin: auto !important;
-    background:
-        radial-gradient(circle at 12% 0%,
-        rgba(91,60,190,.22), transparent 32%),
-        radial-gradient(circle at 90% 8%,
-        rgba(37,99,235,.18), transparent 30%),
-        #080d1d !important;
-    color: var(--text) !important;
+    background: linear-gradient(135deg, #080d22, #111b3d, #17133b) !important;
+    color: white !important;
 }
 
-#app-header {
-    border: 1px solid rgba(148,163,184,.20);
-    border-radius: 24px;
-    padding: 30px 32px;
-    margin: 12px 0 22px 0;
-    background: linear-gradient(
-        120deg,
-        rgba(91,33,182,.38),
-        rgba(29,78,216,.28),
-        rgba(15,23,42,.92)
-    );
-    box-shadow: 0 18px 55px rgba(0,0,0,.24);
-}
-
-.hero-kicker {
-    color: #c4b5fd;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 2px;
-    text-transform: uppercase;
-}
-
-.hero-title {
-    color: white;
-    font-size: clamp(28px,4vw,42px);
+#main-title {
+    text-align: center;
+    font-size: 36px;
     font-weight: 800;
-    line-height: 1.15;
-    margin: 10px 0;
+    color: #ffffff;
 }
 
-.hero-subtitle {
-    color: #dbeafe;
+#subtitle {
+    text-align: center;
+    color: #b9c5ff;
     font-size: 16px;
 }
 
-.feature-grid {
-    display: grid;
-    grid-template-columns: repeat(4,minmax(0,1fr));
-    gap: 12px;
-    margin: 18px 0 24px;
+.panel {
+    background: rgba(255,255,255,0.07) !important;
+    border: 1px solid rgba(255,255,255,0.15) !important;
+    border-radius: 18px !important;
+    padding: 18px !important;
 }
 
 .feature-card {
-    border: 1px solid rgba(148,163,184,.20);
-    border-radius: 16px;
-    padding: 15px;
-    min-height: 105px;
-    background: linear-gradient(
-        145deg,
-        rgba(30,41,75,.92),
-        rgba(17,26,49,.92)
-    );
-}
-
-.feature-icon {
-    font-size: 23px;
-    margin-bottom: 7px;
-}
-
-.feature-name {
-    color: #f8fafc;
-    font-weight: 700;
-    font-size: 14px;
-}
-
-.feature-desc {
-    color: #aebcda;
-    font-size: 12px;
-    margin-top: 5px;
-    line-height: 1.4;
-}
-
-.panel {
-    border: 1px solid rgba(148,163,184,.18) !important;
-    border-radius: 18px !important;
-    background: rgba(17,26,49,.88) !important;
+    background: linear-gradient(135deg, #222b55, #34306e) !important;
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 14px;
+    padding: 12px;
+    text-align: center;
 }
 
 button.primary {
-    background: linear-gradient(100deg,#7c3aed,#2563eb) !important;
-    border: 0 !important;
+    background: linear-gradient(90deg, #625bff, #a855f7) !important;
     color: white !important;
-    font-weight: 750 !important;
-    border-radius: 12px !important;
-    min-height: 48px !important;
+    border: none !important;
+}
+
+textarea, input {
+    background: #151d3c !important;
+    color: white !important;
 }
 
 footer {
     display: none !important;
 }
-
-@media (max-width: 850px) {
-    .feature-grid {
-        grid-template-columns: repeat(2,minmax(0,1fr));
-    }
-}
-
-@media (max-width: 480px) {
-    .feature-grid {
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-    }
-
-    .feature-card {
-        padding: 11px;
-    }
-}
 """
 
 
-# ============================================================
-# GRADIO USER INTERFACE
-# ============================================================
-
 with gr.Blocks(
-    title="AI Placement Preparation Assistant",
     theme=gr.themes.Soft(
         primary_hue="violet",
         secondary_hue="blue",
         neutral_hue="slate"
     ),
-    css=CUSTOM_CSS
+    css=CUSTOM_CSS,
+    title="AI Placement Preparation Assistant"
 ) as demo:
 
     auth_state = gr.State(None)
 
-    gr.HTML("""
-    <div id="app-header">
-        <div class="hero-kicker">
-            Your career preparation workspace
-        </div>
+    gr.Markdown(
+        "# AI Placement Preparation Assistant",
+        elem_id="main-title"
+    )
 
-        <div class="hero-title">
-            AI Placement Preparation Assistant
-        </div>
+    gr.Markdown(
+        "Your AI-powered companion for learning, coding and placements.",
+        elem_id="subtitle"
+    )
 
-        <p class="hero-subtitle">
-            Learn concepts, practise questions, improve your resume
-            and get ready for technical interviews.
-        </p>
-    </div>
-    """)
+    # -----------------------------------------------------
+    # LOGIN AND SIGNUP
+    # -----------------------------------------------------
 
-    # --------------------------------------------------------
-    # LOGIN PANEL - VISIBLE BEFORE LOGIN
-    # --------------------------------------------------------
+    with gr.Column(
+        visible=True,
+        elem_classes=["panel"]
+    ) as auth_panel:
 
-    with gr.Group(
-        elem_classes=["panel"],
-        visible=True
-    ) as login_panel:
-
-        gr.Markdown("## 🔐 Student Login / Signup")
+        gr.Markdown("## Account Login / Registration")
 
         email_input = gr.Textbox(
-            label="Email address",
+            label="Email Address",
             placeholder="Enter your email"
         )
 
         password_input = gr.Textbox(
             label="Password",
-            placeholder="Enter your password",
-            type="password"
+            type="password",
+            placeholder="Enter your password"
         )
 
         with gr.Row():
 
-            signup_btn = gr.Button(
-                "Create Account",
-                variant="primary"
-            )
-
-            login_btn = gr.Button(
+            login_button = gr.Button(
                 "Login",
                 variant="primary"
             )
 
-        auth_status = gr.Textbox(
-            label="Account status",
-            interactive=False
+            signup_button = gr.Button(
+                "Create Account"
+            )
+
+        auth_message = gr.Markdown("")
+
+    # -----------------------------------------------------
+    # DASHBOARD
+    # -----------------------------------------------------
+
+    with gr.Column(
+        visible=False,
+        elem_classes=["panel"]
+    ) as dashboard:
+
+        with gr.Row():
+            gr.Markdown("## Placement Preparation Dashboard")
+
+            logout_button = gr.Button(
+                "Logout",
+                variant="stop"
+            )
+
+        gr.Markdown(
+            """
+            ### Available AI Features
+
+            - Concept Explanation
+            - Technical Interview
+            - Aptitude Practice
+            - Reasoning Practice
+            - Coding Practice
+            - Resume Assistant
+            - Mock Interview
+            - PDF Based Q&A
+            """
         )
 
-    # --------------------------------------------------------
-    # DASHBOARD - HIDDEN BEFORE LOGIN
-    # --------------------------------------------------------
-
-    with gr.Column(visible=False) as dashboard:
-
-        gr.Markdown("## 🎉 Welcome to your placement dashboard")
-
-        logout_btn = gr.Button(
-            "Logout",
-            variant="secondary"
+        mode = gr.Dropdown(
+            choices=[
+                "Concept Explanation",
+                "Technical Interview",
+                "Aptitude Practice",
+                "Reasoning Practice",
+                "Coding Practice",
+                "Resume Assistant",
+                "Mock Interview",
+                "PDF Based Q&A"
+            ],
+            value="Concept Explanation",
+            label="Select AI Feature"
         )
 
-        # FEATURE CARDS
+        # -------------------------------------------------
+        # QUESTION INPUT
+        # -------------------------------------------------
 
-        gr.HTML("""
-        <div class="feature-grid">
+        question_input = gr.Textbox(
+            label="Enter Your Question",
+            placeholder="Example: What is Python?",
+            lines=4,
+            visible=True
+        )
 
-            <div class="feature-card">
-                <div class="feature-icon">📘</div>
-                <div class="feature-name">Concept Explanation</div>
-                <div class="feature-desc">
-                    Understand topics with simple explanations.
-                </div>
-            </div>
+        # -------------------------------------------------
+        # PDF UPLOAD
+        # -------------------------------------------------
 
-            <div class="feature-card">
-                <div class="feature-icon">💻</div>
-                <div class="feature-name">Technical Interview</div>
-                <div class="feature-desc">
-                    Prepare for subject-based interview questions.
-                </div>
-            </div>
+        pdf_upload = gr.File(
+            label="Upload PDF Document",
+            file_types=[".pdf"],
+            visible=False
+        )
 
-            <div class="feature-card">
-                <div class="feature-icon">🧮</div>
-                <div class="feature-name">Aptitude Practice</div>
-                <div class="feature-desc">
-                    Practise placement maths with solutions.
-                </div>
-            </div>
+        # -------------------------------------------------
+        # RESUME UPLOAD
+        # -------------------------------------------------
 
-            <div class="feature-card">
-                <div class="feature-icon">🧠</div>
-                <div class="feature-name">Reasoning Practice</div>
-                <div class="feature-desc">
-                    Build logical thinking and accuracy.
-                </div>
-            </div>
+        resume_upload = gr.File(
+            label="Upload Resume",
+            file_types=[".pdf", ".docx", ".txt"],
+            visible=False
+        )
 
-            <div class="feature-card">
-                <div class="feature-icon">⌨️</div>
-                <div class="feature-name">Coding Practice</div>
-                <div class="feature-desc">
-                    Solve coding problems with explanations.
-                </div>
-            </div>
+        # -------------------------------------------------
+        # DIFFICULTY
+        # -------------------------------------------------
 
-            <div class="feature-card">
-                <div class="feature-icon">📄</div>
-                <div class="feature-name">Resume Assistant</div>
-                <div class="feature-desc">
-                    Review your resume and find improvements.
-                </div>
-            </div>
+        difficulty_input = gr.Dropdown(
+            choices=[
+                "Easy",
+                "Medium",
+                "Hard"
+            ],
+            value="Medium",
+            label="Difficulty Level",
+            visible=False
+        )
 
-            <div class="feature-card">
-                <div class="feature-icon">🎤</div>
-                <div class="feature-name">Mock Interview</div>
-                <div class="feature-desc">
-                    Answer interview questions and get feedback.
-                </div>
-            </div>
+        # -------------------------------------------------
+        # SUBJECT
+        # -------------------------------------------------
 
-            <div class="feature-card">
-                <div class="feature-icon">📚</div>
-                <div class="feature-name">PDF Based Q&A</div>
-                <div class="feature-desc">
-                    Ask questions from your study PDF.
-                </div>
-            </div>
+        subject_input = gr.Dropdown(
+            choices=[
+                "Python",
+                "C Programming",
+                "Java",
+                "C++",
+                "Data Structures",
+                "Algorithms",
+                "DBMS",
+                "Operating Systems",
+                "Computer Networks",
+                "SQL",
+                "Web Development",
+                "Artificial Intelligence",
+                "Machine Learning"
+            ],
+            value="Python",
+            label="Select Subject",
+            visible=False
+        )
 
-        </div>
-        """)
+        # -------------------------------------------------
+        # NUMBER OF QUESTIONS
+        # -------------------------------------------------
 
-        gr.Markdown("## 🚀 Start practising")
+        number_input = gr.Slider(
+            minimum=1,
+            maximum=15,
+            value=5,
+            step=1,
+            label="Number of Questions",
+            visible=False
+        )
 
-        with gr.Group(elem_classes=["panel"]):
+        # -------------------------------------------------
+        # MOCK INTERVIEW FIELDS
+        # -------------------------------------------------
 
-            mode = gr.Dropdown(
-                choices=[
-                    "Concept Explanation",
-                    "Technical Interview",
-                    "Aptitude Practice",
-                    "Reasoning Practice",
-                    "Coding Practice",
-                    "Resume Assistant",
-                    "Mock Interview",
-                    "PDF Based Q&A"
-                ],
-                label="Preparation mode",
-                value="Concept Explanation"
-            )
+        interview_question_input = gr.Textbox(
+            label="Interview Question",
+            placeholder="The generated question will appear here.",
+            lines=3,
+            visible=False
+        )
 
-            question = gr.Textbox(
-                label="Topic or question",
-                placeholder="Example: Explain OOP concepts...",
-                lines=3
-            )
+        interview_answer_input = gr.Textbox(
+            label="Your Interview Answer",
+            placeholder="Type your answer here.",
+            lines=5,
+            visible=False
+        )
 
-            pdf_upload = gr.File(
-                label="Upload your placement PDF",
-                file_types=[".pdf"],
-                type="filepath",
-                visible=False
-            )
+        audio_upload = gr.Audio(
+            label="Optional Audio Recording",
+            type="filepath",
+            visible=False
+        )
 
-            resume_file = gr.File(
-                label="Upload your resume",
-                file_types=[".pdf", ".docx", ".txt"],
-                type="filepath",
-                visible=False
-            )
+        evaluate_mock_button = gr.Button(
+            "Evaluate My Answer",
+            visible=False
+        )
 
-            with gr.Row():
+        # -------------------------------------------------
+        # TECHNICAL ANSWER EVALUATION
+        # -------------------------------------------------
 
-                difficulty = gr.Dropdown(
-                    ["Beginner", "Intermediate", "Advanced"],
-                    label="Difficulty",
-                    value="Beginner"
-                )
+        technical_answers_input = gr.Textbox(
+            label="Paste Questions and Your Answers",
+            placeholder="Paste the interview questions and your answers here.",
+            lines=7,
+            visible=False
+        )
 
-                subject = gr.Dropdown(
-                    [
-                        "Python",
-                        "Java",
-                        "C",
-                        "DBMS",
-                        "Operating System",
-                        "Computer Networks"
-                    ],
-                    label="Subject",
-                    value="Python"
-                )
+        evaluate_technical_button = gr.Button(
+            "Evaluate Technical Answers",
+            visible=False
+        )
 
-            num_questions = gr.Number(
-                label="Number of questions (1–20)",
-                value=5,
-                precision=0,
-                minimum=1,
-                maximum=20,
-                visible=False
-            )
+        technical_feedback_output = gr.Markdown(
+            visible=False
+        )
 
-            generate_btn = gr.Button(
-                "✨ Generate with Gemini AI",
-                variant="primary"
-            )
+        # -------------------------------------------------
+        # SUBMIT
+        # -------------------------------------------------
 
-        # AI OUTPUT
+        submit_button = gr.Button(
+            "Generate AI Response",
+            variant="primary"
+        )
 
-        with gr.Group(elem_classes=["panel"]):
+        output = gr.Markdown(
+            label="AI Response"
+        )
 
-            gr.Markdown("## 🤖 AI Response")
+    # =====================================================
+    # AUTH EVENTS
+    # =====================================================
 
-            output = gr.Textbox(
-                label="Your personalised result",
-                lines=20,
-                placeholder="Your AI result will appear here..."
-            )
-
-        # TECHNICAL EVALUATION
-
-        with gr.Group(elem_classes=["panel"]):
-
-            gr.Markdown("## 📝 Technical Interview Evaluation")
-
-            technical_answers = gr.Textbox(
-                label="Your answers",
-                lines=7,
-                visible=False
-            )
-
-            evaluate_technical_btn = gr.Button(
-                "Evaluate my answers",
-                visible=False
-            )
-
-            technical_feedback = gr.Markdown(
-                visible=False
-            )
-
-        # MOCK INTERVIEW
-
-        with gr.Group(elem_classes=["panel"]):
-
-            gr.Markdown("## 🎙️ Mock Interview")
-
-            interview_question = gr.Textbox(
-                label="Interview question",
-                interactive=False,
-                visible=False
-            )
-
-            interview_answer = gr.Textbox(
-                label="Type your answer",
-                lines=5,
-                visible=False
-            )
-
-            audio_answer = gr.Audio(
-                sources=["microphone"],
-                type="filepath",
-                label="Record your answer",
-                visible=False
-            )
-
-            evaluate_btn = gr.Button(
-                "Submit interview answer",
-                visible=False
-            )
-
-            interview_feedback = gr.Textbox(
-                label="Interview feedback",
-                lines=12,
-                visible=False
-            )
-
-        gr.HTML("""
-        <div style="text-align:center;color:#94a3b8;padding:18px;">
-            Built with Python • Gradio • Gemini AI • Firebase
-        </div>
-        """)
-
-    # --------------------------------------------------------
-    # LOGIN AND SIGNUP BUTTON EVENTS
-    # --------------------------------------------------------
-
-    signup_btn.click(
-        fn=firebase_signup,
-        inputs=[email_input, password_input],
+    login_button.click(
+        fn=login_action,
+        inputs=[
+            email_input,
+            password_input
+        ],
         outputs=[
             auth_state,
-            auth_status,
+            auth_panel,
             dashboard,
-            login_panel
+            auth_message
         ]
     )
 
-    login_btn.click(
-        fn=firebase_login,
-        inputs=[email_input, password_input],
+    signup_button.click(
+        fn=signup_action,
+        inputs=[
+            email_input,
+            password_input
+        ],
         outputs=[
             auth_state,
-            auth_status,
+            auth_panel,
             dashboard,
-            login_panel
+            auth_message
         ]
     )
 
-    logout_btn.click(
-        fn=firebase_logout,
+    logout_button.click(
+        fn=logout_action,
         inputs=[],
         outputs=[
             auth_state,
-            auth_status,
+            auth_panel,
             dashboard,
-            login_panel
+            auth_message
         ]
     )
 
-    # --------------------------------------------------------
-    # MODE CHANGE
-    # --------------------------------------------------------
+    # =====================================================
+    # MODE CHANGE EVENT
+    # =====================================================
 
     mode.change(
         fn=update_fields,
-        inputs=mode,
+        inputs=[mode],
         outputs=[
-            question,
+            question_input,
             pdf_upload,
-            resume_file,
-            difficulty,
-            subject,
-            num_questions,
-            interview_question,
-            interview_answer,
-            audio_answer,
-            evaluate_btn,
-            technical_answers,
-            evaluate_technical_btn,
-            technical_feedback
+            resume_upload,
+            difficulty_input,
+            subject_input,
+            number_input,
+            interview_question_input,
+            interview_answer_input,
+            audio_upload,
+            evaluate_mock_button,
+            technical_answers_input,
+            evaluate_technical_button,
+            technical_feedback_output
         ]
     )
 
-    # --------------------------------------------------------
-    # GENERATE AI RESPONSE
-    # --------------------------------------------------------
+    # =====================================================
+    # MAIN AI GENERATION EVENT
+    # =====================================================
 
-    generate_btn.click(
-        fn=placement_assistant_with_history,
+    submit_button.click(
+        fn=run_assistant,
         inputs=[
             mode,
-            question,
-            resume_file,
+            question_input,
             pdf_upload,
-            difficulty,
-            subject,
-            num_questions,
+            resume_upload,
+            difficulty_input,
+            subject_input,
+            number_input,
+            interview_question_input,
+            interview_answer_input,
+            audio_upload,
+            technical_answers_input,
             auth_state
         ],
-        outputs=[
-            output,
-            interview_question
-        ],
-        show_progress="minimal"
+        outputs=[output]
     )
 
-    # --------------------------------------------------------
-    # MOCK INTERVIEW EVALUATION
-    # --------------------------------------------------------
+    # =====================================================
+    # MOCK INTERVIEW EVALUATION EVENT
+    # =====================================================
 
-    evaluate_btn.click(
-        fn=evaluate_mock_answer,
+    evaluate_mock_button.click(
+        fn=evaluate_mock_interview,
         inputs=[
-            interview_question,
-            interview_answer,
-            audio_answer,
+            interview_question_input,
+            interview_answer_input,
             auth_state
         ],
-        outputs=interview_feedback,
-        show_progress="minimal"
+        outputs=[output]
     )
 
-    # --------------------------------------------------------
-    # TECHNICAL ANSWER EVALUATION
-    # --------------------------------------------------------
+    # =====================================================
+    # TECHNICAL INTERVIEW EVALUATION EVENT
+    # =====================================================
 
-    evaluate_technical_btn.click(
+    evaluate_technical_button.click(
         fn=evaluate_technical_answers,
         inputs=[
-            output,
-            technical_answers,
+            interview_question_input,
+            technical_answers_input,
             auth_state
         ],
-        outputs=technical_feedback,
-        show_progress="minimal"
+        outputs=[technical_feedback_output]
+    )
+
+    # =====================================================
+    # AUDIO INFORMATION EVENT
+    # =====================================================
+
+    audio_upload.change(
+        fn=audio_answer_information,
+        inputs=[audio_upload],
+        outputs=[output]
     )
 
 
-# ============================================================
-# RUN APPLICATION
-# ============================================================
+# =========================================================
+# START APPLICATION
+# =========================================================
 
 if __name__ == "__main__":
 
-    demo.queue().launch(
+    port = int(os.environ.get("PORT", 10000))
+
+    demo.queue()
+
+    demo.launch(
         server_name="0.0.0.0",
-        server_port=int(os.environ.get("PORT", 10000))
+        server_port=port
     )
