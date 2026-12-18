@@ -14,17 +14,16 @@ from langchain_community.vectorstores import Chroma
 
 # ---------------- CONFIGURATION ----------------
 
-API_KEY = os.environ.get("API_KEY2")
+API_KEY = os.environ.get("GEMINI_API_KEY")
 MODEL_NAME = "gemini-2.5-flash"
 
 if not API_KEY:
     raise RuntimeError(
-        "API_KEY2 is missing. Add it in Render > Environment."
+        "GEMINI_API_KEY is missing. Add it in Render > Environment."
     )
 
 client = genai.Client(api_key=API_KEY)
 
-# Used by the PDF question-answer feature.
 embeddings = GoogleGenerativeAIEmbeddings(
     model="models/gemini-embedding-001",
     google_api_key=API_KEY
@@ -353,102 +352,350 @@ def update_fields(selected_mode):
     )
 
 
+# ---------------- COLOURFUL GRADIO UI ----------------
+
+CUSTOM_CSS = """
+:root {
+    --navy: #080d1d;
+    --purple: #8b5cf6;
+    --blue: #3b82f6;
+    --text: #eef2ff;
+}
+
+.gradio-container {
+    max-width: 1180px !important;
+    margin: 0 auto !important;
+    background:
+        radial-gradient(circle at 12% 0%, rgba(91, 60, 190, .22), transparent 32%),
+        radial-gradient(circle at 90% 8%, rgba(37, 99, 235, .18), transparent 30%),
+        #080d1d !important;
+    color: var(--text) !important;
+}
+
+#app-header {
+    border: 1px solid rgba(148, 163, 184, .20);
+    border-radius: 24px;
+    padding: 30px 32px;
+    margin: 12px 0 22px 0;
+    background: linear-gradient(120deg, rgba(91, 33, 182, .38), rgba(29, 78, 216, .28), rgba(15, 23, 42, .92));
+    box-shadow: 0 18px 55px rgba(0, 0, 0, .24);
+}
+
+.hero-kicker {
+    color: #c4b5fd;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+}
+
+.hero-title {
+    color: #ffffff;
+    font-size: clamp(28px, 4vw, 42px);
+    font-weight: 800;
+    line-height: 1.15;
+    margin: 10px 0;
+}
+
+.hero-subtitle {
+    color: #dbeafe;
+    font-size: 16px;
+    margin: 0;
+}
+
+.feature-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 18px 0 24px 0;
+}
+
+.feature-card {
+    border: 1px solid rgba(148, 163, 184, .20);
+    border-radius: 16px;
+    padding: 15px;
+    min-height: 105px;
+    background: linear-gradient(145deg, rgba(30, 41, 75, .92), rgba(17, 26, 49, .92));
+}
+
+.feature-icon {
+    font-size: 23px;
+    margin-bottom: 7px;
+}
+
+.feature-name {
+    color: #f8fafc;
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.feature-desc {
+    color: #aebcda;
+    font-size: 12px;
+    margin-top: 5px;
+    line-height: 1.4;
+}
+
+.panel {
+    border: 1px solid rgba(148, 163, 184, .18) !important;
+    border-radius: 18px !important;
+    background: rgba(17, 26, 49, .88) !important;
+}
+
+button.primary {
+    background: linear-gradient(100deg, #7c3aed, #2563eb) !important;
+    border: 0 !important;
+    color: white !important;
+    font-weight: 750 !important;
+    border-radius: 12px !important;
+    min-height: 48px !important;
+}
+
+button.primary:hover {
+    filter: brightness(1.12);
+}
+
+input, textarea, [data-testid="textbox"], .wrap {
+    border-radius: 10px !important;
+}
+
+footer {
+    display: none !important;
+}
+
+@media (max-width: 850px) {
+    .feature-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #app-header {
+        padding: 22px;
+    }
+}
+
+@media (max-width: 480px) {
+    .feature-grid {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+    }
+
+    .feature-card {
+        padding: 11px;
+        min-height: 100px;
+    }
+}
+"""
+
+
 # ---------------- GRADIO USER INTERFACE ----------------
 
-with gr.Blocks(title="AI Placement Preparation Assistant") as demo:
-    gr.Markdown("# AI Placement Preparation Assistant")
-    gr.Markdown("Your AI helper for placement preparation.")
+with gr.Blocks(
+    title="AI Placement Preparation Assistant",
+    theme=gr.themes.Soft(
+        primary_hue="violet",
+        secondary_hue="blue",
+        neutral_hue="slate"
+    ),
+    css=CUSTOM_CSS
+) as demo:
 
-    mode = gr.Dropdown(
-        choices=[
-            "Concept Explanation",
-            "Technical Interview",
-            "Aptitude Practice",
-            "Reasoning Practice",
-            "Coding Practice",
-            "Resume Assistant",
-            "Mock Interview",
-            "PDF Based Q&A"
-        ],
-        label="Select Preparation Mode",
-        value="Concept Explanation"
-    )
+    gr.HTML("""
+    <div id="app-header">
+        <div class="hero-kicker">Your career preparation workspace</div>
+        <div class="hero-title">AI Placement Preparation Assistant</div>
+        <p class="hero-subtitle">
+            Learn concepts, practise questions, improve your resume and get ready
+            for technical interviews — all in one place.
+        </p>
+    </div>
+    """)
 
-    question = gr.Textbox(
-        label="Enter Topic / Your Question",
-        lines=3
-    )
+    gr.HTML("""
+    <div class="feature-grid">
+        <div class="feature-card">
+            <div class="feature-icon">📘</div>
+            <div class="feature-name">Concept Explanation</div>
+            <div class="feature-desc">Understand topics with simple explanations.</div>
+        </div>
 
-    pdf_upload = gr.File(
-        label="Upload Your Placement PDF",
-        file_types=[".pdf"],
-        type="filepath",
-        visible=False
-    )
+        <div class="feature-card">
+            <div class="feature-icon">💻</div>
+            <div class="feature-name">Technical Interview</div>
+            <div class="feature-desc">Prepare for subject-based interview questions.</div>
+        </div>
 
-    resume_file = gr.File(
-        label="Upload Your Resume",
-        file_types=[".pdf", ".docx", ".txt"],
-        type="filepath",
-        visible=False
-    )
+        <div class="feature-card">
+            <div class="feature-icon">🧮</div>
+            <div class="feature-name">Aptitude Practice</div>
+            <div class="feature-desc">Practise placement maths with solutions.</div>
+        </div>
 
-    difficulty = gr.Dropdown(
-        ["Beginner", "Intermediate", "Advanced"],
-        label="Select Difficulty",
-        value="Beginner"
-    )
+        <div class="feature-card">
+            <div class="feature-icon">🧠</div>
+            <div class="feature-name">Reasoning Practice</div>
+            <div class="feature-desc">Build logical thinking and accuracy.</div>
+        </div>
 
-    subject = gr.Dropdown(
-        ["Python", "Java", "C", "DBMS", "Operating System", "Computer Networks"],
-        label="Select Subject",
-        value="Python"
-    )
+        <div class="feature-card">
+            <div class="feature-icon">⌨️</div>
+            <div class="feature-name">Coding Practice</div>
+            <div class="feature-desc">Solve coding problems with explanations.</div>
+        </div>
 
-    num_questions = gr.Number(
-        label="How many questions do you want?",
-        value=5,
-        precision=0,
-        minimum=1,
-        maximum=20,
-        visible=False
-    )
+        <div class="feature-card">
+            <div class="feature-icon">📄</div>
+            <div class="feature-name">Resume Assistant</div>
+            <div class="feature-desc">Review your resume and find improvements.</div>
+        </div>
 
-    generate_btn = gr.Button("Generate", variant="primary")
-    output = gr.Textbox(label="AI Answer", lines=20)
+        <div class="feature-card">
+            <div class="feature-icon">🎤</div>
+            <div class="feature-name">Mock Interview</div>
+            <div class="feature-desc">Answer interview questions and get feedback.</div>
+        </div>
 
-    gr.Markdown("## Technical Interview Self Evaluation")
-    technical_answers = gr.Textbox(
-        label="Your Answers",
-        placeholder="Write your answers here...",
-        lines=8,
-        visible=False
-    )
-    evaluate_technical_btn = gr.Button("Evaluate My Answers", visible=False)
-    technical_feedback = gr.Markdown(visible=False)
+        <div class="feature-card">
+            <div class="feature-icon">📚</div>
+            <div class="feature-name">PDF Based Q&A</div>
+            <div class="feature-desc">Ask questions from your study PDF.</div>
+        </div>
+    </div>
+    """)
 
-    gr.Markdown("## Mock Interview")
-    interview_question = gr.Textbox(
-        label="Interview Question",
-        interactive=False,
-        visible=False
-    )
-    interview_answer = gr.Textbox(
-        label="Type Your Answer",
-        lines=5,
-        visible=False
-    )
-    audio_answer = gr.Audio(
-        sources=["microphone"],
-        type="filepath",
-        label="Record Your Answer",
-        visible=False
-    )
-    evaluate_btn = gr.Button("Submit Interview Answer", visible=False)
-    interview_feedback = gr.Textbox(
-        label="Interview Evaluation",
-        lines=15,
-        visible=False
+    gr.Markdown("## 🚀 Start practising")
+
+    with gr.Group(elem_classes=["panel"]):
+
+        mode = gr.Dropdown(
+            choices=[
+                "Concept Explanation",
+                "Technical Interview",
+                "Aptitude Practice",
+                "Reasoning Practice",
+                "Coding Practice",
+                "Resume Assistant",
+                "Mock Interview",
+                "PDF Based Q&A"
+            ],
+            label="Preparation mode",
+            value="Concept Explanation",
+            info="Select one of the eight placement preparation tools."
+        )
+
+        question = gr.Textbox(
+            label="Topic or question",
+            placeholder="Example: Explain OOP concepts with simple examples...",
+            lines=3
+        )
+
+        pdf_upload = gr.File(
+            label="Upload your placement PDF",
+            file_types=[".pdf"],
+            type="filepath",
+            visible=False
+        )
+
+        resume_file = gr.File(
+            label="Upload your resume (PDF, DOCX or TXT)",
+            file_types=[".pdf", ".docx", ".txt"],
+            type="filepath",
+            visible=False
+        )
+
+        with gr.Row():
+
+            difficulty = gr.Dropdown(
+                ["Beginner", "Intermediate", "Advanced"],
+                label="Difficulty",
+                value="Beginner"
+            )
+
+            subject = gr.Dropdown(
+                ["Python", "Java", "C", "DBMS", "Operating System", "Computer Networks"],
+                label="Subject",
+                value="Python"
+            )
+
+        num_questions = gr.Number(
+            label="Number of questions (1–20)",
+            value=5,
+            precision=0,
+            minimum=1,
+            maximum=20,
+            visible=False
+        )
+
+        generate_btn = gr.Button(
+            "✨ Generate with Gemini AI",
+            variant="primary"
+        )
+
+    with gr.Group(elem_classes=["panel"]):
+
+        gr.Markdown("## 🤖 AI response")
+
+        output = gr.Textbox(
+            label="Your personalised result",
+            lines=20,
+            placeholder="Your AI-generated result will appear here..."
+        )
+
+    with gr.Group(elem_classes=["panel"]):
+
+        gr.Markdown("## 📝 Technical interview evaluation")
+
+        technical_answers = gr.Textbox(
+            label="Your answers",
+            placeholder="Write your answers to the generated technical questions here...",
+            lines=7,
+            visible=False
+        )
+
+        evaluate_technical_btn = gr.Button(
+            "Evaluate my answers",
+            visible=False
+        )
+
+        technical_feedback = gr.Markdown(visible=False)
+
+    with gr.Group(elem_classes=["panel"]):
+
+        gr.Markdown("## 🎙️ Mock interview")
+
+        interview_question = gr.Textbox(
+            label="Interview question",
+            interactive=False,
+            visible=False
+        )
+
+        interview_answer = gr.Textbox(
+            label="Type your answer",
+            placeholder="Write your interview answer here...",
+            lines=5,
+            visible=False
+        )
+
+        audio_answer = gr.Audio(
+            sources=["microphone"],
+            type="filepath",
+            label="Record your answer",
+            visible=False
+        )
+
+        evaluate_btn = gr.Button(
+            "Submit interview answer",
+            visible=False
+        )
+
+        interview_feedback = gr.Textbox(
+            label="Interview feedback",
+            lines=12,
+            visible=False
+        )
+
+    gr.Markdown(
+        "<div style='text-align:center;color:#94a3b8;padding:18px 0 8px;'>"
+        "Built with Python • Gradio • Gemini AI</div>"
     )
 
     mode.change(
@@ -486,6 +733,8 @@ with gr.Blocks(title="AI Placement Preparation Assistant") as demo:
         show_progress="minimal"
     )
 
+
+# ---------------- RUN APPLICATION ----------------
 
 if __name__ == "__main__":
     demo.queue().launch(
