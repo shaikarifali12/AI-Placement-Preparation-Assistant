@@ -1,3 +1,4 @@
+
 gradio
 google-genai
 google-generativeai
@@ -7,5 +8,5 @@ langchain-text-splitters
 pypdf
 python-docx
 chromadb
-requests
 firebase-admin
+requests
