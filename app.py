@@ -1,3 +1,4 @@
+
 import os
 import uuid
 import tempfile
@@ -19,10 +20,18 @@ from langchain_community.vectorstores import Chroma
 # CONFIGURATION
 # =========================================================
 
-API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("API_KEY2")
+API_KEY = (
+    os.environ.get("GEMINI_API_KEY")
+    or os.environ.get("API_KEY2")
+)
 
-FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID")
-FIREBASE_PROJECT_KEY = os.environ.get("FIREBASE_PROJECT_KEY")
+FIREBASE_PROJECT_ID = os.environ.get(
+    "FIREBASE_PROJECT_ID", ""
+).strip()
+
+FIREBASE_PROJECT_KEY = os.environ.get(
+    "FIREBASE_PROJECT_KEY", ""
+).strip()
 
 MODEL_NAME = os.environ.get(
     "GEMINI_MODEL",
@@ -55,7 +64,10 @@ def firebase_auth(email, password, action):
     email = (email or "").strip()
 
     if not FIREBASE_PROJECT_ID or not FIREBASE_PROJECT_KEY:
-        return None, "Firebase configuration is missing."
+        return None, (
+            "Firebase configuration is missing. "
+            "Check FIREBASE_PROJECT_ID and FIREBASE_PROJECT_KEY in Render."
+        )
 
     if not email or not password:
         return None, "Enter your email and password."
@@ -63,11 +75,18 @@ def firebase_auth(email, password, action):
     if len(password) < 6:
         return None, "Password must contain at least 6 characters."
 
-    endpoint = "signUp" if action == "signup" else "signInWithPassword"
+    endpoint = (
+        "signUp" if action == "signup"
+        else "signInWithPassword"
+    )
 
-    url = f"{FIREBASE_AUTH_URL}:{endpoint}?key={FIREBASE_PROJECT_KEY}"
+    url = (
+        f"{FIREBASE_AUTH_URL}:{endpoint}"
+        f"?key={FIREBASE_PROJECT_KEY}"
+    )
 
     try:
+
         response = requests.post(
             url,
             json={
@@ -87,18 +106,40 @@ def firebase_auth(email, password, action):
             )
 
             errors = {
-                "EMAIL_EXISTS": "This email already has an account. Please log in.",
-                "EMAIL_NOT_FOUND": "No account found. Please sign up.",
-                "INVALID_PASSWORD": "Incorrect email or password.",
-                "INVALID_LOGIN_CREDENTIALS": "Incorrect email or password.",
-                "WEAK_PASSWORD": "Password must contain at least 6 characters.",
-                "INVALID_EMAIL": "Enter a valid email address.",
-                "TOO_MANY_ATTEMPTS_TRY_LATER": "Too many attempts. Try again later.",
-                "OPERATION_NOT_ALLOWED": "Enable Email/Password in Firebase Authentication.",
-                "API_KEY_INVALID": "Check your Firebase Web API key."
+                "EMAIL_EXISTS":
+                    "This email already has an account. Please log in.",
+
+                "EMAIL_NOT_FOUND":
+                    "No account found. Please sign up.",
+
+                "INVALID_PASSWORD":
+                    "Incorrect email or password.",
+
+                "INVALID_LOGIN_CREDENTIALS":
+                    "Incorrect email or password.",
+
+                "WEAK_PASSWORD":
+                    "Password must contain at least 6 characters.",
+
+                "INVALID_EMAIL":
+                    "Enter a valid email address.",
+
+                "TOO_MANY_ATTEMPTS_TRY_LATER":
+                    "Too many attempts. Try again later.",
+
+                "OPERATION_NOT_ALLOWED":
+                    "Enable Email/Password in Firebase Authentication.",
+
+                "API_KEY_INVALID":
+                    "Check your Firebase Web API key.",
+
+                "INVALID_API_KEY":
+                    "Firebase API key is incorrect."
             }
 
-            return None, errors.get(error, f"Firebase error: {error}")
+            return None, errors.get(
+                error, f"Firebase error: {error}"
+            )
 
         auth_data = {
             "uid": data["localId"],
@@ -106,20 +147,30 @@ def firebase_auth(email, password, action):
             "token": data["idToken"]
         }
 
-        return auth_data, f"Successfully authenticated: {data['email']}"
+        return auth_data, (
+            f"Successfully authenticated: {data['email']}"
+        )
 
-    except requests.RequestException:
-        return None, "Could not connect to Firebase."
+    except requests.exceptions.Timeout:
+        return None, "Firebase connection timed out. Try again."
+
+    except requests.exceptions.RequestException as error:
+        print("Firebase authentication connection error:", str(error))
+        return None, "Network connection error while contacting Firebase."
 
     except Exception as error:
+        print("Firebase authentication error:", str(error))
         return None, f"Authentication error: {error}"
 
 
 def login_or_signup(email, password, action):
 
-    auth_data, message = firebase_auth(email, password, action)
+    auth_data, message = firebase_auth(
+        email, password, action
+    )
 
     if auth_data:
+
         return (
             auth_data,
             message,
@@ -147,26 +198,25 @@ def firebase_logout():
 
 # =========================================================
 # FIREBASE FORGOT PASSWORD
+# UPDATED DIAGNOSTIC VERSION
 # =========================================================
 
 def firebase_password_reset(email):
 
-    email = (email or "").strip()
-
     if not FIREBASE_PROJECT_KEY:
-        return "Firebase Project Key is missing."
+        return "ERROR: FIREBASE_PROJECT_KEY is missing in Render."
 
-    if not email:
+    if not email or not email.strip():
         return "Please enter your registered email address."
 
     url = (
-        "https://identitytoolkit.googleapis.com/v1/accounts/"
-        f"sendOobCode?key={FIREBASE_PROJECT_KEY}"
+        "https://identitytoolkit.googleapis.com/v1/"
+        "accounts:sendOobCode?key=" + FIREBASE_PROJECT_KEY
     )
 
     payload = {
         "requestType": "PASSWORD_RESET",
-        "email": email
+        "email": email.strip()
     }
 
     try:
@@ -179,7 +229,7 @@ def firebase_password_reset(email):
 
         data = response.json()
 
-        if response.status_code == 200:
+        if response.ok:
             return (
                 "Password reset email sent successfully!\n\n"
                 "1. Open your email inbox.\n"
@@ -188,24 +238,52 @@ def firebase_password_reset(email):
                 "4. Return here and log in using your new password."
             )
 
-        error = data.get("error", {}).get(
-            "message", "Unable to send reset email."
+        error = data.get(
+            "error", {}
+        ).get(
+            "message", "UNKNOWN_ERROR"
         )
 
-        errors = {
-            "EMAIL_NOT_FOUND": "No account found with this email.",
-            "INVALID_EMAIL": "Enter a valid email address.",
-            "USER_DISABLED": "This account has been disabled.",
-            "TOO_MANY_ATTEMPTS_TRY_LATER": "Too many attempts. Try again later."
+        error_messages = {
+            "EMAIL_NOT_FOUND":
+                "This email is not registered.",
+
+            "INVALID_EMAIL":
+                "Please enter a valid email address.",
+
+            "INVALID_API_KEY":
+                "Firebase API key is incorrect.",
+
+            "API_KEY_INVALID":
+                "Firebase API key is invalid.",
+
+            "USER_DISABLED":
+                "This account has been disabled.",
+
+            "TOO_MANY_ATTEMPTS_TRY_LATER":
+                "Too many attempts. Please try again later.",
+
+            "OPERATION_NOT_ALLOWED":
+                "Enable Email/Password authentication in Firebase."
         }
 
-        return errors.get(error, f"Firebase error: {error}")
+        print("Firebase password reset error:", error)
 
-    except requests.RequestException:
-        return "Could not connect to Firebase."
+        return error_messages.get(
+            error,
+            "Firebase error: " + error
+        )
 
-    except Exception as error:
-        return f"Password reset error: {error}"
+    except requests.exceptions.Timeout:
+        return "Firebase connection timed out. Try again."
+
+    except requests.exceptions.RequestException as e:
+        print("Firebase connection error:", str(e))
+        return "Network connection error while contacting Firebase."
+
+    except Exception as e:
+        print("Unexpected Firebase error:", str(e))
+        return "Unexpected error. Check Render Logs."
 
 
 def show_forgot_password():
@@ -249,9 +327,18 @@ def save_user_activity(auth_data, mode, question, result):
 
     payload = {
         "fields": {
-            "mode": {"stringValue": str(mode or "")},
-            "question": {"stringValue": str(question or "")[:5000]},
-            "result": {"stringValue": str(result or "")[:10000]},
+            "mode": {
+                "stringValue": str(mode or "")
+            },
+
+            "question": {
+                "stringValue": str(question or "")[:5000]
+            },
+
+            "result": {
+                "stringValue": str(result or "")[:10000]
+            },
+
             "createdAt": {
                 "timestampValue": datetime.now(timezone.utc)
                 .isoformat()
@@ -277,7 +364,8 @@ def save_user_activity(auth_data, mode, question, result):
 
         return False, f"Firestore error: {response.text}"
 
-    except requests.RequestException:
+    except requests.exceptions.RequestException as error:
+        print("Firestore connection error:", str(error))
         return False, "Could not connect to Firestore."
 
 
@@ -303,6 +391,8 @@ def generate_ai_response(prompt, max_output_tokens=3000):
     except Exception as error:
 
         message = str(error)
+
+        print("Gemini error:", message)
 
         if "404" in message or "NOT_FOUND" in message:
             return (
@@ -479,7 +569,9 @@ def placement_assistant(
         if not resume_text:
             return "Please upload your resume.", ""
 
-        if resume_text.startswith("Unsupported") or resume_text.startswith("Unable"):
+        if resume_text.startswith(
+            ("Unsupported", "Unable")
+        ):
             return resume_text, ""
 
         task = f"""
@@ -669,16 +761,21 @@ def placement_assistant_with_history(
         practice_request
     )
 
-    content_to_save = mock_question if mock_question else result
+    content_to_save = (
+        mock_question if mock_question else result
+    )
 
     if content_to_save:
 
-        save_user_activity(
+        success, save_message = save_user_activity(
             auth_data,
             mode,
             question or practice_request,
             content_to_save
         )
+
+        if not success:
+            print("Activity storage warning:", save_message)
 
     coding_question = ""
 
@@ -693,7 +790,11 @@ def placement_assistant_with_history(
 # MOCK INTERVIEW EVALUATION
 # =========================================================
 
-def evaluate_mock_answer(interview_question, text_answer, audio_answer):
+def evaluate_mock_answer(
+    interview_question,
+    text_answer,
+    audio_answer
+):
 
     if not interview_question:
         return "Please generate an interview question first."
@@ -840,7 +941,12 @@ def update_fields(selected_mode):
         gr.update(visible=is_concept or is_rag),
         gr.update(visible=is_rag),
         gr.update(visible=is_resume),
-        gr.update(visible=not is_resume and not is_concept and not is_mock and not is_rag),
+        gr.update(
+            visible=not is_resume
+            and not is_concept
+            and not is_mock
+            and not is_rag
+        ),
         gr.update(visible=is_subject),
         gr.update(visible=is_practice),
         gr.update(visible=is_mock),
@@ -1032,7 +1138,10 @@ with gr.Blocks(
     # LOGIN / SIGNUP
     # -----------------------------------------------------
 
-    with gr.Group(visible=True, elem_classes=["panel"]) as login_panel:
+    with gr.Group(
+        visible=True,
+        elem_classes=["panel"]
+    ) as login_panel:
 
         gr.Markdown("## 🔐 Student Login / Signup")
 
@@ -1485,7 +1594,9 @@ with gr.Blocks(
         show_progress="minimal"
     )
 
+    # -----------------------------------------------------
     # FORGOT PASSWORD EVENTS
+    # -----------------------------------------------------
 
     forgot_password_button.click(
         fn=show_forgot_password,
