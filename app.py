@@ -1,4 +1,3 @@
-
 import os
 import uuid
 import tempfile
@@ -552,13 +551,26 @@ def placement_assistant(
     pdf_file,
     difficulty,
     subject,
-    practice_request
+    practice_request,
+    question_count
 ):
 
     question = question or ""
     practice_request = practice_request or ""
 
+    # VALIDATE QUESTION COUNT
+
+    try:
+        count = int(question_count or 10)
+
+        if count < 1:
+            return "Please enter at least 1 question.", ""
+
+    except (TypeError, ValueError, OverflowError):
+        return "Please enter a valid whole number.", ""
+
     if mode == "PDF Based Q&A":
+
         return rag_answer_from_pdf(question, pdf_file), ""
 
     if mode == "Resume Assistant":
@@ -625,117 +637,115 @@ Rules:
 """
 
     # -----------------------------------------------------
-    # APTITUDE PRACTICE - CONCEPTS AND USER QUESTIONS ONLY
+    # APTITUDE PRACTICE
     # -----------------------------------------------------
 
     elif mode == "Aptitude Practice":
 
         if not practice_request.strip():
-            return (
-                "Please enter an aptitude concept or question "
-                "in the input box.",
-                ""
-            )
+            return "Please enter an aptitude topic.", ""
 
         task = f"""
-You are an expert aptitude tutor for placement preparation.
+You are an expert aptitude question generator
+for placement preparation.
 
-The student selected Aptitude Practice.
+Generate EXACTLY {count} aptitude practice questions.
 
-Student's topic or question:
+Student's requested topic:
 {practice_request}
 
-Difficulty level:
+Difficulty:
 {difficulty}
 
-Your job is to explain the student's requested aptitude
-concept or answer their exact aptitude-related question.
+Instructions:
 
-IMPORTANT RULES:
-- Explain concepts only.
-- Do NOT generate random MCQs.
-- Do NOT generate unrelated practice questions.
-- Do NOT automatically create a question paper.
-- If the student enters a specific problem, solve that exact problem.
-- If the student enters a concept, explain that concept.
+1. Generate exactly {count} questions.
+2. Every question must be related to the requested topic.
+3. Use simple and clear English.
+4. Include different question patterns where possible.
+5. Number questions from 1 to {count}.
+6. Provide four options for each question:
+   A, B, C and D.
+7. Make sure each question has one correct answer.
+8. After all questions, provide a separate answer key.
+9. Explain every answer step by step.
+10. Do not generate fewer or more than {count} questions.
+11. Avoid repeating the same question.
+12. Keep the questions suitable for placement preparation.
 
-For a concept, provide:
-1. Concept name.
-2. Simple definition.
-3. Important formulas.
-4. Step-by-step explanation.
-5. One simple worked example.
-6. Useful shortcuts or tricks, if applicable.
-7. Important placement exam points.
-8. Short summary.
+Use this format:
 
-For a specific question:
-1. Understand what is being asked.
-2. Identify the given information.
-3. Explain the formula or logic.
-4. Solve step by step.
-5. Show the final answer.
-6. Explain why the answer is correct.
+Question 1:
+[Question]
 
-Use beginner-friendly English.
-Stay focused on aptitude and placement preparation.
+A. Option
+B. Option
+C. Option
+D. Option
+
+Continue until Question {count}.
+
+Answer Key:
+1. Correct option - Explanation
+2. Correct option - Explanation
+
+Continue until all answers are explained.
 """
 
     # -----------------------------------------------------
-    # REASONING PRACTICE - CONCEPTS AND USER QUESTIONS ONLY
+    # REASONING PRACTICE
     # -----------------------------------------------------
 
     elif mode == "Reasoning Practice":
 
         if not practice_request.strip():
-            return (
-                "Please enter a reasoning concept or question "
-                "in the input box.",
-                ""
-            )
+            return "Please enter a reasoning topic.", ""
 
         task = f"""
-You are an expert logical reasoning tutor for placement preparation.
+You are an expert logical reasoning question generator
+for placement preparation.
 
-The student selected Reasoning Practice.
+Generate EXACTLY {count} reasoning practice questions.
 
-Student's topic or question:
+Student's requested topic:
 {practice_request}
 
-Difficulty level:
+Difficulty:
 {difficulty}
 
-Your job is to explain the requested reasoning concept
-or answer the student's exact reasoning-related question.
+Instructions:
 
-IMPORTANT RULES:
-- Explain reasoning concepts only.
-- Do NOT generate random MCQs.
-- Do NOT generate unrelated questions.
-- Do NOT automatically create a question paper.
-- If the student enters a specific problem, solve that exact problem.
-- If the student enters a concept, explain that concept.
+1. Generate exactly {count} questions.
+2. Every question must be related to the requested topic.
+3. Use simple and clear English.
+4. Include different reasoning patterns where possible.
+5. Number questions from 1 to {count}.
+6. Provide four options for each question:
+   A, B, C and D.
+7. Make sure each question has one correct answer.
+8. After all questions, provide a separate answer key.
+9. Explain the logical reasoning behind every answer.
+10. Do not generate fewer or more than {count} questions.
+11. Avoid repeating the same question.
+12. Keep the questions suitable for placement preparation.
 
-For a concept, provide:
-1. Concept name.
-2. Simple definition.
-3. Important rules or patterns.
-4. Step-by-step explanation.
-5. One simple worked example.
-6. Shortcuts and logical tricks, if applicable.
-7. Important placement exam points.
-8. Short summary.
+Use this format:
 
-For a specific question:
-1. Understand the question.
-2. Identify the given information.
-3. Explain the reasoning or pattern.
-4. Solve step by step.
-5. Show the final answer.
-6. Explain the logic behind the answer.
+Question 1:
+[Question]
 
-Use beginner-friendly English.
-Stay focused on logical reasoning and placement preparation.
+A. Option
+B. Option
+C. Option
+D. Option
+
+Continue until Question {count}.
+
+Answer Key:
+1. Correct option - Explanation
+2. Correct option - Explanation
+
+Continue until all answers are explained.
 """
 
     # -----------------------------------------------------
@@ -784,6 +794,7 @@ Wait for the candidate's response.
 """
 
     else:
+
         return "Please select a valid mode.", ""
 
     prompt = f"""
@@ -824,6 +835,7 @@ def placement_assistant_with_history(
     difficulty,
     subject,
     practice_request,
+    question_count,
     auth_data
 ):
 
@@ -831,7 +843,8 @@ def placement_assistant_with_history(
         yield "", "", "Please log in first."
         return
 
-    # SHOW LOADING MESSAGE IMMEDIATELY
+    # SHOW LOADING MESSAGE
+
     yield (
         "⏳ Please wait... AI is preparing your response. "
         "This may take a few seconds.",
@@ -840,6 +853,7 @@ def placement_assistant_with_history(
     )
 
     # GENERATE RESPONSE
+
     result, mock_question = placement_assistant(
         mode,
         question,
@@ -847,10 +861,12 @@ def placement_assistant_with_history(
         pdf_file,
         difficulty,
         subject,
-        practice_request
+        practice_request,
+        question_count
     )
 
     # SAVE ACTIVITY IN FIRESTORE
+
     content_to_save = (
         mock_question if mock_question else result
     )
@@ -870,10 +886,16 @@ def placement_assistant_with_history(
     coding_question = ""
 
     if mode == "Coding Practice":
+
         coding_question = result
-        result = "Coding question generated. Write your solution below."
+
+        result = (
+            "Coding question generated. "
+            "Write your solution below."
+        )
 
     # DISPLAY FINAL RESULT
+
     yield result, mock_question, coding_question
 
 
@@ -1030,29 +1052,34 @@ def update_fields(selected_mode):
         "Coding Practice"
     ]
 
+    is_question_count = (
+        is_aptitude or is_reasoning
+    )
+
     # MAIN QUESTION BOX
-    # Aptitude and Reasoning use their own dedicated question box.
+
     show_question = (
         is_concept or is_rag or is_technical
     )
 
     # DYNAMIC PRACTICE BOX LABELS
+
     if is_aptitude:
 
-        practice_label = "Enter Aptitude Concept or Question"
+        practice_label = "Enter Aptitude Topic"
 
         practice_placeholder = (
             "Example: Percentages, Profit and Loss, "
-            "Time and Work, or enter your specific aptitude question..."
+            "Time and Work..."
         )
 
     elif is_reasoning:
 
-        practice_label = "Enter Reasoning Concept or Question"
+        practice_label = "Enter Reasoning Topic"
 
         practice_placeholder = (
             "Example: Number Series, Coding-Decoding, "
-            "Blood Relations, or enter your specific reasoning question..."
+            "Blood Relations..."
         )
 
     elif is_coding:
@@ -1066,12 +1093,27 @@ def update_fields(selected_mode):
     else:
 
         practice_label = "Enter your topic or question"
-        practice_placeholder = "Enter your topic or question here..."
+
+        practice_placeholder = (
+            "Enter your topic or question here..."
+        )
 
     return (
+
+        # 1. Main question
+
         gr.update(visible=show_question),
+
+        # 2. PDF upload
+
         gr.update(visible=is_rag),
+
+        # 3. Resume upload
+
         gr.update(visible=is_resume),
+
+        # 4. Difficulty
+
         gr.update(
             visible=(
                 not is_resume
@@ -1080,20 +1122,60 @@ def update_fields(selected_mode):
                 and not is_rag
             )
         ),
+
+        # 5. Subject
+
         gr.update(visible=is_subject),
+
+        # 6. Practice request
+
         gr.update(
             visible=is_practice,
             label=practice_label,
             placeholder=practice_placeholder
         ),
+
+        # 7. QUESTION COUNT BOX
+
+        gr.update(
+            visible=is_question_count,
+            value=10
+        ),
+
+        # 8. Interview question
+
         gr.update(visible=is_mock),
+
+        # 9. Interview answer
+
         gr.update(visible=is_mock),
+
+        # 10. Audio answer
+
         gr.update(visible=is_mock),
+
+        # 11. Mock evaluation button
+
         gr.update(visible=is_mock),
+
+        # 12. Technical answers
+
         gr.update(visible=is_technical),
+
+        # 13. Technical evaluation button
+
         gr.update(visible=is_technical),
+
+        # 14. Coding question
+
         gr.update(visible=is_coding),
+
+        # 15. Coding solution
+
         gr.update(visible=is_coding),
+
+        # 16. Coding evaluation button
+
         gr.update(visible=is_coding)
     )
 
@@ -1372,13 +1454,13 @@ with gr.Blocks(
             <div class="feature-card">
                 <div class="feature-icon">🧮</div>
                 <div class="feature-name">Aptitude Practice</div>
-                <div class="feature-desc">Understand aptitude concepts and solutions.</div>
+                <div class="feature-desc">Practise aptitude questions with AI.</div>
             </div>
 
             <div class="feature-card">
                 <div class="feature-icon">🧠</div>
                 <div class="feature-name">Reasoning Practice</div>
-                <div class="feature-desc">Understand logical reasoning concepts.</div>
+                <div class="feature-desc">Practise logical reasoning questions.</div>
             </div>
 
             <div class="feature-card">
@@ -1472,8 +1554,18 @@ with gr.Blocks(
 
             practice_request = gr.Textbox(
                 label="Enter your topic or question",
-                placeholder="Enter an aptitude or reasoning concept or question...",
+                placeholder="Enter an aptitude or reasoning topic...",
                 lines=3,
+                visible=False
+            )
+
+            # UPDATED QUESTION COUNT BOX
+
+            question_count = gr.Number(
+                label="🔢 How Many Questions Do You Want to Generate?",
+                value=10,
+                minimum=1,
+                precision=0,
                 visible=False
             )
 
@@ -1604,6 +1696,7 @@ with gr.Blocks(
                 difficulty,
                 subject,
                 practice_request,
+                question_count,
                 interview_question,
                 interview_answer,
                 audio_answer,
@@ -1630,6 +1723,7 @@ with gr.Blocks(
                 difficulty,
                 subject,
                 practice_request,
+                question_count,
                 auth_state
             ],
             outputs=[
