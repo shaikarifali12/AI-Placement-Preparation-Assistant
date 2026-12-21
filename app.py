@@ -499,3 +499,1368 @@ def rag_answer_from_pdf(question, pdf_file):
             collection_name="placement_" + uuid.uuid4().hex,
             persist_directory=temp_directory
         )
+
+        documents = vector_db.similarity_search(
+            question,
+            k=min(3, len(chunks))
+        )
+
+        context = "\n\n".join(
+            document.page_content
+            for document in documents
+        )
+
+        prompt = f"""
+You are an AI Placement Preparation Assistant.
+
+Answer the student's question using the PDF information.
+
+PDF information:
+{context}
+
+Student question:
+{question}
+
+Instructions:
+- Use simple English.
+- Explain step by step.
+- Give examples when useful.
+- If the PDF does not contain the answer, say so.
+- Do not invent information.
+"""
+
+        return generate_ai_response(prompt)
+
+    except Exception as error:
+
+        return f"PDF processing error: {error}"
+
+    finally:
+
+        if vector_db is not None:
+            try:
+                vector_db.delete_collection()
+            except Exception:
+                pass
+
+        shutil.rmtree(temp_directory, ignore_errors=True)
+
+
+# =========================================================
+# MAIN PLACEMENT ASSISTANT
+# =========================================================
+
+def placement_assistant(
+    mode,
+    question,
+    resume_file,
+    pdf_file,
+    difficulty,
+    subject,
+    practice_request,
+    question_count
+):
+
+    question = question or ""
+    practice_request = practice_request or ""
+
+    # VALIDATE QUESTION COUNT
+
+    try:
+        count = int(question_count or 10)
+
+        if count < 1:
+            return "Please enter at least 1 question.", ""
+
+    except (TypeError, ValueError, OverflowError):
+        return "Please enter a valid whole number.", ""
+
+    if mode == "PDF Based Q&A":
+
+        return rag_answer_from_pdf(question, pdf_file), ""
+
+    if mode == "Resume Assistant":
+
+        resume_text = read_document(resume_file)
+
+        if not resume_text:
+            return "Please upload your resume.", ""
+
+        if resume_text.startswith(
+            ("Unsupported", "Unable")
+        ):
+            return resume_text, ""
+
+        task = f"""
+Analyze this student's resume:
+
+{resume_text}
+
+Provide:
+1. Resume score out of 10.
+2. Strengths.
+3. Missing sections.
+4. Skills improvements.
+5. Project improvements.
+6. Education improvements.
+7. Placement preparation suggestions.
+
+Do not invent qualifications or experience.
+"""
+
+    elif mode == "Concept Explanation":
+
+        if not question.strip():
+            return "Please enter a topic.", ""
+
+        task = f"""
+Explain {question}.
+
+Use:
+1. Simple definition.
+2. Step-by-step explanation.
+3. Real-life example.
+4. Advantages and disadvantages if relevant.
+5. Important points.
+6. Short summary.
+
+Explain like a beginner.
+"""
+
+    elif mode == "Technical Interview":
+
+        task = f"""
+Generate exactly 5 fresh technical interview questions
+about {subject}.
+
+Difficulty: {difficulty}
+
+Rules:
+- Include practical and conceptual questions.
+- Do not provide answers.
+- Number questions from 1 to 5.
+- Use simple English.
+"""
+
+    # -----------------------------------------------------
+    # APTITUDE PRACTICE
+    # -----------------------------------------------------
+
+    elif mode == "Aptitude Practice":
+
+        if not practice_request.strip():
+            return "Please enter an aptitude topic.", ""
+
+        task = f"""
+You are an expert aptitude question generator
+for placement preparation.
+
+Generate EXACTLY {count} aptitude practice questions.
+
+Student's requested topic:
+{practice_request}
+
+Difficulty:
+{difficulty}
+
+Instructions:
+
+1. Generate exactly {count} questions.
+2. Every question must be related to the requested topic.
+3. Use simple and clear English.
+4. Include different question patterns where possible.
+5. Number questions from 1 to {count}.
+6. Provide four options for each question:
+   A, B, C and D.
+7. Make sure each question has one correct answer.
+8. After all questions, provide a separate answer key.
+9. Explain every answer step by step.
+10. Do not generate fewer or more than {count} questions.
+11. Avoid repeating the same question.
+12. Keep the questions suitable for placement preparation.
+
+Use this format:
+
+Question 1:
+[Question]
+
+A. Option
+B. Option
+C. Option
+D. Option
+
+Continue until Question {count}.
+
+Answer Key:
+1. Correct option - Explanation
+2. Correct option - Explanation
+
+Continue until all answers are explained.
+"""
+
+    # -----------------------------------------------------
+    # REASONING PRACTICE
+    # -----------------------------------------------------
+
+    elif mode == "Reasoning Practice":
+
+        if not practice_request.strip():
+            return "Please enter a reasoning topic.", ""
+
+        task = f"""
+You are an expert logical reasoning question generator
+for placement preparation.
+
+Generate EXACTLY {count} reasoning practice questions.
+
+Student's requested topic:
+{practice_request}
+
+Difficulty:
+{difficulty}
+
+Instructions:
+
+1. Generate exactly {count} questions.
+2. Every question must be related to the requested topic.
+3. Use simple and clear English.
+4. Include different reasoning patterns where possible.
+5. Number questions from 1 to {count}.
+6. Provide four options for each question:
+   A, B, C and D.
+7. Make sure each question has one correct answer.
+8. After all questions, provide a separate answer key.
+9. Explain the logical reasoning behind every answer.
+10. Do not generate fewer or more than {count} questions.
+11. Avoid repeating the same question.
+12. Keep the questions suitable for placement preparation.
+
+Use this format:
+
+Question 1:
+[Question]
+
+A. Option
+B. Option
+C. Option
+D. Option
+
+Continue until Question {count}.
+
+Answer Key:
+1. Correct option - Explanation
+2. Correct option - Explanation
+
+Continue until all answers are explained.
+"""
+
+    # -----------------------------------------------------
+    # CODING PRACTICE
+    # -----------------------------------------------------
+
+    elif mode == "Coding Practice":
+
+        if not practice_request.strip():
+            practice_request = "Generate one beginner coding question."
+
+        task = f"""
+Generate ONE fresh coding practice question in {subject}.
+
+Difficulty: {difficulty}
+
+Student request:
+{practice_request}
+
+Include:
+1. Problem statement.
+2. Input format.
+3. Output format.
+4. Sample input.
+5. Sample output.
+6. Constraints.
+7. Hints.
+
+Do not provide the solution code.
+"""
+
+    # -----------------------------------------------------
+    # MOCK INTERVIEW
+    # -----------------------------------------------------
+
+    elif mode == "Mock Interview":
+
+        task = f"""
+Act as a technical interviewer.
+
+Ask ONE fresh {difficulty}-level interview question
+about {subject}.
+
+Do not provide the answer.
+Wait for the candidate's response.
+"""
+
+    else:
+
+        return "Please select a valid mode.", ""
+
+    prompt = f"""
+You are an AI Placement Preparation Assistant.
+
+Selected mode: {mode}
+Topic: {question}
+Difficulty: {difficulty}
+Subject: {subject}
+
+Task:
+{task}
+
+Instructions:
+- Use simple English.
+- Explain clearly.
+- Format the answer neatly.
+- Avoid unnecessary information.
+"""
+
+    result = generate_ai_response(prompt)
+
+    if mode == "Mock Interview":
+        return "", result
+
+    return result, ""
+
+
+# =========================================================
+# GENERATE AND SAVE ACTIVITY WITH LOADING MESSAGE
+# =========================================================
+
+def placement_assistant_with_history(
+    mode,
+    question,
+    resume_file,
+    pdf_file,
+    difficulty,
+    subject,
+    practice_request,
+    question_count,
+    auth_data
+):
+
+    if not auth_data or not auth_data.get("token"):
+        yield "", "", "Please log in first."
+        return
+
+    # SHOW LOADING MESSAGE
+
+    yield (
+        "⏳ Please wait... AI is preparing your response. "
+        "This may take a few seconds.",
+        "",
+        ""
+    )
+
+    # GENERATE RESPONSE
+
+    result, mock_question = placement_assistant(
+        mode,
+        question,
+        resume_file,
+        pdf_file,
+        difficulty,
+        subject,
+        practice_request,
+        question_count
+    )
+
+    # SAVE ACTIVITY IN FIRESTORE
+
+    content_to_save = (
+        mock_question if mock_question else result
+    )
+
+    if content_to_save:
+
+        success, save_message = save_user_activity(
+            auth_data,
+            mode,
+            question or practice_request,
+            content_to_save
+        )
+
+        if not success:
+            print("Activity storage warning:", save_message)
+
+    coding_question = ""
+
+    if mode == "Coding Practice":
+
+        coding_question = result
+
+        result = (
+            "Coding question generated. "
+            "Write your solution below."
+        )
+
+    # DISPLAY FINAL RESULT
+
+    yield result, mock_question, coding_question
+
+
+# =========================================================
+# MOCK INTERVIEW EVALUATION
+# =========================================================
+
+def evaluate_mock_answer(
+    interview_question,
+    text_answer,
+    audio_answer
+):
+
+    if not interview_question:
+        return "Please generate an interview question first."
+
+    if text_answer and text_answer.strip():
+
+        prompt = f"""
+You are a fair technical interview evaluator.
+
+Interview question:
+{interview_question}
+
+Student answer:
+{text_answer}
+
+Evaluate and provide:
+1. Score out of 10.
+2. Correct points.
+3. Missing points.
+4. Mistakes.
+5. Improved answer in simple English.
+6. Suggestions for improvement.
+
+Be encouraging and fair.
+"""
+
+        return generate_ai_response(prompt)
+
+    if audio_answer:
+
+        return (
+            "Audio was recorded, but automatic speech-to-text "
+            "evaluation is not included. Please type your answer."
+        )
+
+    return "Please type your answer."
+
+
+# =========================================================
+# TECHNICAL ANSWER EVALUATION
+# =========================================================
+
+def evaluate_technical_answers(questions, answers):
+
+    if not questions:
+        return "Please generate technical questions first."
+
+    if not answers or not answers.strip():
+        return "Please enter your answers."
+
+    prompt = f"""
+You are an AI technical interview evaluator.
+
+Technical questions:
+{questions}
+
+Candidate answers:
+{answers}
+
+Evaluate and provide:
+
+1. Overall score out of 10.
+2. Question-wise evaluation.
+3. Correct points.
+4. Mistakes.
+5. Missing concepts.
+6. Correct answers in simple English.
+7. Suggestions for improvement.
+
+Be fair and encouraging.
+"""
+
+    return generate_ai_response(prompt)
+
+
+# =========================================================
+# CODING ANSWER EVALUATION
+# =========================================================
+
+def evaluate_coding_solution(question, solution):
+
+    if not question:
+        return "Generate a coding question first."
+
+    if not solution or not solution.strip():
+        return "Please write your code solution."
+
+    prompt = f"""
+You are an experienced programming instructor.
+
+Coding question:
+{question}
+
+Student's submitted code:
+{solution}
+
+Evaluate the code.
+
+Provide:
+1. Score out of 10.
+2. Is the logic correct?
+3. Syntax errors.
+4. Logical errors.
+5. Time complexity.
+6. Space complexity.
+7. Corrected solution.
+8. Explanation of the corrected code.
+
+Use simple English.
+
+Do not claim that you executed the code.
+"""
+
+    return generate_ai_response(prompt)
+
+
+# =========================================================
+# SHOW / HIDE INPUTS
+# =========================================================
+
+def update_fields(selected_mode):
+
+    is_resume = selected_mode == "Resume Assistant"
+    is_concept = selected_mode == "Concept Explanation"
+    is_mock = selected_mode == "Mock Interview"
+    is_technical = selected_mode == "Technical Interview"
+    is_rag = selected_mode == "PDF Based Q&A"
+    is_coding = selected_mode == "Coding Practice"
+    is_aptitude = selected_mode == "Aptitude Practice"
+    is_reasoning = selected_mode == "Reasoning Practice"
+
+    is_subject = selected_mode in [
+        "Technical Interview",
+        "Concept Explanation",
+        "Coding Practice",
+        "Mock Interview"
+    ]
+
+    is_practice = selected_mode in [
+        "Aptitude Practice",
+        "Reasoning Practice",
+        "Coding Practice"
+    ]
+
+    is_question_count = (
+        is_aptitude or is_reasoning
+    )
+
+    # MAIN QUESTION BOX
+
+    show_question = (
+        is_concept or is_rag or is_technical
+    )
+
+    # DYNAMIC PRACTICE BOX LABELS
+
+    if is_aptitude:
+
+        practice_label = "Enter Aptitude Topic"
+
+        practice_placeholder = (
+            "Example: Percentages, Profit and Loss, "
+            "Time and Work..."
+        )
+
+    elif is_reasoning:
+
+        practice_label = "Enter Reasoning Topic"
+
+        practice_placeholder = (
+            "Example: Number Series, Coding-Decoding, "
+            "Blood Relations..."
+        )
+
+    elif is_coding:
+
+        practice_label = "Enter Coding Topic or Request"
+
+        practice_placeholder = (
+            "Example: Arrays, Strings, Loops, or generate a beginner problem..."
+        )
+
+    else:
+
+        practice_label = "Enter your topic or question"
+
+        practice_placeholder = (
+            "Enter your topic or question here..."
+        )
+
+    return (
+
+        # 1. Main question
+
+        gr.update(visible=show_question),
+
+        # 2. PDF upload
+
+        gr.update(visible=is_rag),
+
+        # 3. Resume upload
+
+        gr.update(visible=is_resume),
+
+        # 4. Difficulty
+
+        gr.update(
+            visible=(
+                not is_resume
+                and not is_concept
+                and not is_mock
+                and not is_rag
+            )
+        ),
+
+        # 5. Subject
+
+        gr.update(visible=is_subject),
+
+        # 6. Practice request
+
+        gr.update(
+            visible=is_practice,
+            label=practice_label,
+            placeholder=practice_placeholder
+        ),
+
+        # 7. QUESTION COUNT BOX
+
+        gr.update(
+            visible=is_question_count,
+            value=10
+        ),
+
+        # 8. Interview question
+
+        gr.update(visible=is_mock),
+
+        # 9. Interview answer
+
+        gr.update(visible=is_mock),
+
+        # 10. Audio answer
+
+        gr.update(visible=is_mock),
+
+        # 11. Mock evaluation button
+
+        gr.update(visible=is_mock),
+
+        # 12. Technical answers
+
+        gr.update(visible=is_technical),
+
+        # 13. Technical evaluation button
+
+        gr.update(visible=is_technical),
+
+        # 14. Coding question
+
+        gr.update(visible=is_coding),
+
+        # 15. Coding solution
+
+        gr.update(visible=is_coding),
+
+        # 16. Coding evaluation button
+
+        gr.update(visible=is_coding)
+    )
+
+
+# =========================================================
+# PROFESSIONAL UI DESIGN
+# =========================================================
+
+CUSTOM_CSS = """
+:root {
+    --navy: #080d1d;
+    --purple: #8b5cf6;
+    --blue: #3b82f6;
+    --text: #eef2ff;
+}
+
+.gradio-container {
+    max-width: 1180px !important;
+    margin: 0 auto !important;
+    background:
+        radial-gradient(circle at 12% 0%, rgba(91,60,190,.22), transparent 32%),
+        radial-gradient(circle at 90% 8%, rgba(37,99,235,.18), transparent 30%),
+        #080d1d !important;
+    color: var(--text) !important;
+}
+
+#app-header {
+    border: 1px solid rgba(148,163,184,.20);
+    border-radius: 24px;
+    padding: 30px 32px;
+    margin: 12px 0 22px 0;
+    background: linear-gradient(
+        120deg,
+        rgba(91,33,182,.38),
+        rgba(29,78,216,.28),
+        rgba(15,23,42,.92)
+    );
+    box-shadow: 0 18px 55px rgba(0,0,0,.24);
+}
+
+.hero-kicker {
+    color: #c4b5fd;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+}
+
+.hero-title {
+    color: #ffffff;
+    font-size: clamp(28px,4vw,42px);
+    font-weight: 800;
+    line-height: 1.15;
+    margin: 10px 0;
+}
+
+.hero-subtitle {
+    color: #dbeafe;
+    font-size: 16px;
+    margin: 0;
+}
+
+.feature-grid {
+    display: grid;
+    grid-template-columns: repeat(4,minmax(0,1fr));
+    gap: 12px;
+    margin: 18px 0 24px 0;
+}
+
+.feature-card {
+    border: 1px solid rgba(148,163,184,.20);
+    border-radius: 16px;
+    padding: 15px;
+    min-height: 105px;
+    background: linear-gradient(
+        145deg,
+        rgba(30,41,75,.92),
+        rgba(17,26,49,.92)
+    );
+}
+
+.feature-icon {
+    font-size: 23px;
+    margin-bottom: 7px;
+}
+
+.feature-name {
+    color: #f8fafc;
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.feature-desc {
+    color: #aebcda;
+    font-size: 12px;
+    margin-top: 5px;
+    line-height: 1.4;
+}
+
+.panel {
+    border: 1px solid rgba(148,163,184,.18) !important;
+    border-radius: 18px !important;
+    background: rgba(17,26,49,.88) !important;
+}
+
+button.primary {
+    background: linear-gradient(100deg,#7c3aed,#2563eb) !important;
+    border: 0 !important;
+    color: white !important;
+    font-weight: 750 !important;
+    border-radius: 12px !important;
+    min-height: 48px !important;
+}
+
+button.primary:hover {
+    filter: brightness(1.12);
+}
+
+input, textarea, [data-testid="textbox"], .wrap {
+    border-radius: 10px !important;
+}
+
+footer {
+    display: none !important;
+}
+
+@media (max-width: 850px) {
+    .feature-grid {
+        grid-template-columns: repeat(2,minmax(0,1fr));
+    }
+
+    #app-header {
+        padding: 22px;
+    }
+}
+
+@media (max-width: 480px) {
+    .feature-grid {
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+    }
+
+    .feature-card {
+        padding: 11px;
+        min-height: 100px;
+    }
+}
+"""
+
+
+# =========================================================
+# GRADIO USER INTERFACE
+# =========================================================
+
+with gr.Blocks(
+    title="AI Placement Preparation Assistant",
+    theme=gr.themes.Soft(
+        primary_hue="violet",
+        secondary_hue="blue",
+        neutral_hue="slate"
+    ),
+    css=CUSTOM_CSS
+) as demo:
+
+    auth_state = gr.State(None)
+
+    gr.HTML("""
+    <div id="app-header">
+        <div class="hero-kicker">Your career preparation workspace</div>
+        <div class="hero-title">AI Placement Preparation Assistant</div>
+        <p class="hero-subtitle">
+            Learn concepts, practise questions, improve your resume
+            and get ready for technical interviews — all in one place.
+        </p>
+    </div>
+    """)
+
+    # -----------------------------------------------------
+    # LOGIN / SIGNUP
+    # -----------------------------------------------------
+
+    with gr.Group(
+        visible=True,
+        elem_classes=["panel"]
+    ) as login_panel:
+
+        gr.Markdown("## 🔐 Student Login / Signup")
+
+        gr.Markdown(
+            "Create an account or log in to access all placement features."
+        )
+
+        email_input = gr.Textbox(
+            label="Email address",
+            placeholder="Enter your email",
+            type="email"
+        )
+
+        password_input = gr.Textbox(
+            label="Password",
+            placeholder="Enter your password (minimum 6 characters)",
+            type="password"
+        )
+
+        with gr.Row():
+
+            signup_btn = gr.Button(
+                "Create Account",
+                variant="primary"
+            )
+
+            login_btn = gr.Button(
+                "Login",
+                variant="primary"
+            )
+
+        forgot_password_button = gr.Button(
+            "Forgot Password?",
+            variant="secondary"
+        )
+
+        with gr.Column(visible=False) as forgot_password_panel:
+
+            gr.Markdown("### Reset Your Password")
+
+            forgot_email_input = gr.Textbox(
+                label="Registered Email Address",
+                placeholder="Enter your registered email",
+                type="email"
+            )
+
+            send_reset_button = gr.Button(
+                "Send Reset Link",
+                variant="primary"
+            )
+
+            forgot_password_message = gr.Markdown("")
+
+        auth_status = gr.Textbox(
+            label="Account status",
+            interactive=False
+        )
+
+    # -----------------------------------------------------
+    # PROTECTED APPLICATION
+    # -----------------------------------------------------
+
+    with gr.Column(visible=False) as app_content:
+
+        with gr.Row():
+
+            gr.Markdown("## ✅ Student Dashboard")
+
+            logout_btn = gr.Button(
+                "Logout",
+                variant="stop"
+            )
+
+        # FEATURE CARDS
+
+        gr.HTML("""
+        <div class="feature-grid">
+
+            <div class="feature-card">
+                <div class="feature-icon">📘</div>
+                <div class="feature-name">Concept Explanation</div>
+                <div class="feature-desc">Understand topics with simple explanations.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">💻</div>
+                <div class="feature-name">Technical Interview</div>
+                <div class="feature-desc">Prepare for technical interview questions.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">🧮</div>
+                <div class="feature-name">Aptitude Practice</div>
+                <div class="feature-desc">Practise aptitude questions with AI.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">🧠</div>
+                <div class="feature-name">Reasoning Practice</div>
+                <div class="feature-desc">Practise logical reasoning questions.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">⌨️</div>
+                <div class="feature-name">Coding Practice</div>
+                <div class="feature-desc">Solve coding problems and get feedback.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">📄</div>
+                <div class="feature-name">Resume Assistant</div>
+                <div class="feature-desc">Review your resume.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">🎤</div>
+                <div class="feature-name">Mock Interview</div>
+                <div class="feature-desc">Practise interview answers.</div>
+            </div>
+
+            <div class="feature-card">
+                <div class="feature-icon">📚</div>
+                <div class="feature-name">PDF Based Q&A</div>
+                <div class="feature-desc">Ask questions from your study PDF.</div>
+            </div>
+
+        </div>
+        """)
+
+        gr.Markdown("## 🚀 Start Practising")
+
+        with gr.Group(elem_classes=["panel"]):
+
+            mode = gr.Dropdown(
+                choices=[
+                    "Concept Explanation",
+                    "Technical Interview",
+                    "Aptitude Practice",
+                    "Reasoning Practice",
+                    "Coding Practice",
+                    "Resume Assistant",
+                    "Mock Interview",
+                    "PDF Based Q&A"
+                ],
+                label="Preparation mode",
+                value="Concept Explanation"
+            )
+
+            question = gr.Textbox(
+                label="Topic or question",
+                placeholder="Example: What is Python?",
+                lines=3
+            )
+
+            pdf_upload = gr.File(
+                label="Upload your placement PDF",
+                file_types=[".pdf"],
+                type="filepath",
+                visible=False
+            )
+
+            resume_file = gr.File(
+                label="Upload your resume (PDF, DOCX or TXT)",
+                file_types=[".pdf", ".docx", ".txt"],
+                type="filepath",
+                visible=False
+            )
+
+            with gr.Row():
+
+                difficulty = gr.Dropdown(
+                    ["Beginner", "Intermediate", "Advanced"],
+                    label="Difficulty",
+                    value="Beginner"
+                )
+
+                subject = gr.Dropdown(
+                    [
+                        "Python",
+                        "Java",
+                        "C",
+                        "DBMS",
+                        "Operating System",
+                        "Computer Networks"
+                    ],
+                    label="Subject",
+                    value="Python"
+                )
+
+            # DEDICATED TOPIC / QUESTION BOX
+
+            practice_request = gr.Textbox(
+                label="Enter your topic or question",
+                placeholder="Enter an aptitude or reasoning topic...",
+                lines=3,
+                visible=False
+            )
+
+            # UPDATED QUESTION COUNT BOX
+
+            question_count = gr.Number(
+                label="🔢 How Many Questions Do You Want to Generate?",
+                value=10,
+                minimum=1,
+                precision=0,
+                visible=False
+            )
+
+            generate_btn = gr.Button(
+                "✨ Generate with Gemini AI",
+                variant="primary"
+            )
+
+        # AI OUTPUT
+
+        with gr.Group(elem_classes=["panel"]):
+
+            gr.Markdown("## 🤖 AI Response")
+
+            output = gr.Textbox(
+                label="Your personalised result",
+                lines=20,
+                placeholder="Your AI-generated result will appear here..."
+            )
+
+        # TECHNICAL INTERVIEW EVALUATION
+
+        with gr.Group(elem_classes=["panel"]):
+
+            gr.Markdown("## 📝 Technical Interview Evaluation")
+
+            technical_answers = gr.Textbox(
+                label="Your answers",
+                placeholder="Write answers to the generated technical questions here...",
+                lines=7,
+                visible=False
+            )
+
+            evaluate_technical_btn = gr.Button(
+                "Evaluate My Answers",
+                visible=False
+            )
+
+            technical_feedback = gr.Markdown(
+                visible=False
+            )
+
+        # MOCK INTERVIEW
+
+        with gr.Group(elem_classes=["panel"]):
+
+            gr.Markdown("## 🎙️ Mock Interview")
+
+            interview_question = gr.Textbox(
+                label="Interview question",
+                interactive=False,
+                visible=False
+            )
+
+            interview_answer = gr.Textbox(
+                label="Type your answer",
+                placeholder="Write your interview answer here...",
+                lines=5,
+                visible=False
+            )
+
+            audio_answer = gr.Audio(
+                sources=["microphone"],
+                type="filepath",
+                label="Record your answer",
+                visible=False
+            )
+
+            evaluate_btn = gr.Button(
+                "Submit Interview Answer",
+                visible=False
+            )
+
+            interview_feedback = gr.Textbox(
+                label="Interview feedback",
+                lines=12,
+                visible=False
+            )
+
+        # CODING PRACTICE
+
+        with gr.Group(elem_classes=["panel"]):
+
+            gr.Markdown("## 💻 Coding Solution Evaluation")
+
+            coding_question = gr.Textbox(
+                label="Generated coding question",
+                lines=8,
+                interactive=False,
+                visible=False
+            )
+
+            coding_solution = gr.Textbox(
+                label="Write your code solution",
+                placeholder="Write your Python, Java or C code here...",
+                lines=12,
+                visible=False
+            )
+
+            evaluate_coding_btn = gr.Button(
+                "Evaluate My Code",
+                visible=False
+            )
+
+            coding_feedback = gr.Markdown(
+                visible=False
+            )
+
+        gr.Markdown(
+            """
+            <div style='text-align:center;color:#94a3b8;padding:18px 0 8px;'>
+                Built with Python • Gradio • Gemini AI • Firebase
+            </div>
+            """
+        )
+
+        # -------------------------------------------------
+        # MODE CHANGE EVENT
+        # -------------------------------------------------
+
+        mode.change(
+            fn=update_fields,
+            inputs=mode,
+            outputs=[
+                question,
+                pdf_upload,
+                resume_file,
+                difficulty,
+                subject,
+                practice_request,
+                question_count,
+                interview_question,
+                interview_answer,
+                audio_answer,
+                evaluate_btn,
+                technical_answers,
+                evaluate_technical_btn,
+                coding_question,
+                coding_solution,
+                evaluate_coding_btn
+            ]
+        )
+
+        # -------------------------------------------------
+        # GENERATE AI RESPONSE
+        # -------------------------------------------------
+
+        generate_btn.click(
+            fn=placement_assistant_with_history,
+            inputs=[
+                mode,
+                question,
+                resume_file,
+                pdf_upload,
+                difficulty,
+                subject,
+                practice_request,
+                question_count,
+                auth_state
+            ],
+            outputs=[
+                output,
+                interview_question,
+                coding_question
+            ],
+            show_progress="minimal"
+        )
+
+        # -------------------------------------------------
+        # MOCK INTERVIEW EVALUATION
+        # -------------------------------------------------
+
+        evaluate_btn.click(
+            fn=evaluate_mock_answer,
+            inputs=[
+                interview_question,
+                interview_answer,
+                audio_answer
+            ],
+            outputs=interview_feedback,
+            show_progress="minimal"
+        )
+
+        # -------------------------------------------------
+        # TECHNICAL ANSWER EVALUATION
+        # -------------------------------------------------
+
+        evaluate_technical_btn.click(
+            fn=evaluate_technical_answers,
+            inputs=[
+                output,
+                technical_answers
+            ],
+            outputs=technical_feedback,
+            show_progress="minimal"
+        )
+
+        # -------------------------------------------------
+        # CODING ANSWER EVALUATION
+        # -------------------------------------------------
+
+        evaluate_coding_btn.click(
+            fn=evaluate_coding_solution,
+            inputs=[
+                coding_question,
+                coding_solution
+            ],
+            outputs=coding_feedback,
+            show_progress="minimal"
+        )
+
+    # =====================================================
+    # AUTHENTICATION EVENTS
+    # =====================================================
+
+    signup_btn.click(
+        fn=lambda email, password: login_or_signup(
+            email, password, "signup"
+        ),
+        inputs=[
+            email_input,
+            password_input
+        ],
+        outputs=[
+            auth_state,
+            auth_status,
+            login_panel,
+            app_content
+        ],
+        show_progress="minimal"
+    )
+
+    login_btn.click(
+        fn=lambda email, password: login_or_signup(
+            email, password, "login"
+        ),
+        inputs=[
+            email_input,
+            password_input
+        ],
+        outputs=[
+            auth_state,
+            auth_status,
+            login_panel,
+            app_content
+        ],
+        show_progress="minimal"
+    )
+
+    logout_btn.click(
+        fn=firebase_logout,
+        inputs=[],
+        outputs=[
+            auth_state,
+            auth_status,
+            login_panel,
+            app_content
+        ],
+        show_progress="minimal"
+    )
+
+    # -----------------------------------------------------
+    # FORGOT PASSWORD EVENTS
+    # -----------------------------------------------------
+
+    forgot_password_button.click(
+        fn=show_forgot_password,
+        inputs=[],
+        outputs=[
+            forgot_password_panel,
+            forgot_password_message
+        ]
+    )
+
+    send_reset_button.click(
+        fn=send_reset_email,
+        inputs=[forgot_email_input],
+        outputs=[forgot_password_message],
+        show_progress="minimal"
+    )
+
+
+# =========================================================
+# RUN APPLICATION
+# =========================================================
+
+if __name__ == "__main__":
+
+    demo.queue().launch(
+        server_name="0.0.0.0",
+        server_port=int(os.environ.get("PORT", 10000))
+    )
