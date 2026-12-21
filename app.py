@@ -1096,6 +1096,55 @@ def back_to_dashboard():
 # PROFESSIONAL UI DESIGN
 # =========================================================
 
+def website_help_chat(message, history):
+    """Answer user questions about navigating this placement-preparation website."""
+    message = (message or "").strip()
+    history = history or []
+    if not message:
+        return history, ""
+
+    recent = history[-8:]
+    conversation = "\n".join(
+        f"{item.get('role', 'user')}: {item.get('content', '')}"
+        for item in recent
+    )
+    prompt = f"""
+You are the friendly Help Assistant for the AI Placement Preparation Assistant website.
+Your job is to explain how to use THIS website, not to act as a general chatbot.
+Use simple, clear English and short numbered steps. Be polite and encouraging.
+Website sections and how they work:
+- Concept Explainer: enter a topic or question and generate a beginner-friendly explanation.
+- Technical Interview: choose a subject and difficulty, then generate technical interview questions.
+- Aptitude Arena: enter an aptitude topic, choose difficulty and number of questions, then generate practice questions. The answer key appears separately.
+- Reasoning Zone: enter a reasoning topic, choose difficulty and question count, then generate practice questions and a separate answer key.
+- Coding Studio: request a coding problem, generate it, open the solution editor, write code and ask AI to review it.
+- Resume Builder: upload a PDF, DOCX or TXT resume and request an analysis.
+- Mock Interview: generate an interview question, type an answer and request feedback.
+- PDF Smart Reader: upload a PDF, type a question about it and generate an answer based on the PDF.
+- Login/signup: create an account or log in. Forgot Password sends a reset email to the registered email address.
+Navigation: choose a dashboard card to open a feature; use Back to Dashboard to return; use Logout to sign out.
+If a user reports a technical error, ask them to share the exact error message or screenshot. Never ask for passwords, API keys, Firebase tokens, or other secrets. Do not claim to perform actions that the website does not support.
+If the question is unrelated to using the website, gently explain that this chat is for website guidance.
+
+Previous conversation:
+{conversation}
+
+Current user question:
+{message}
+"""
+    reply = generate_ai_response(prompt, max_output_tokens=700)
+    history = history + [
+        {"role": "user", "content": message},
+        {"role": "assistant", "content": reply}
+    ]
+    return history, ""
+
+
+def toggle_help_chat(is_open):
+    new_state = not bool(is_open)
+    return new_state, gr.update(visible=new_state)
+
+
 CUSTOM_CSS = """
 :root {
     --navy: #080d1d;
@@ -1192,8 +1241,8 @@ body { background: #080d1d !important; }
 /* Fixed floating badge: stays visible on login, dashboard and feature screens. */
 #floating-project-badge {
     position: fixed;
-    right: 22px;
-    bottom: 20px;
+    right: 100px;
+    bottom: 24px;
     z-index: 9999;
     display: inline-flex;
     align-items: center;
@@ -1255,6 +1304,44 @@ input, textarea, [data-testid="textbox"], .wrap { border-radius: 12px !important
 label { color: #dbeafe !important; }
 footer { display: none !important; }
 
+/* Floating help-chat launcher and glass chat window */
+#help-chat-launcher {
+    position: fixed !important;
+    right: 22px !important;
+    bottom: 22px !important;
+    z-index: 10001 !important;
+    width: 62px !important;
+    min-width: 62px !important;
+    height: 62px !important;
+    border: 1px solid rgba(255,255,255,.55) !important;
+    border-radius: 50% !important;
+    color: #fff !important;
+    font-size: 27px !important;
+    background: linear-gradient(135deg,#a855f7,#2563eb) !important;
+    box-shadow: 0 8px 28px rgba(91,33,182,.48), 0 0 24px rgba(96,165,250,.48) !important;
+    animation: helpBounce 2.4s ease-in-out infinite, helpGlow 2s ease-in-out infinite alternate;
+}
+#help-chat-launcher:hover { transform: translateY(-5px) scale(1.07) !important; }
+#help-chat-panel {
+    position: fixed !important;
+    right: 22px !important;
+    bottom: 96px !important;
+    z-index: 10000 !important;
+    width: min(370px, calc(100vw - 28px)) !important;
+    max-height: min(540px, calc(100vh - 125px)) !important;
+    overflow: auto !important;
+    padding: 14px !important;
+    border: 1px solid rgba(196,181,253,.48) !important;
+    border-radius: 22px !important;
+    background: rgba(15,23,42,.91) !important;
+    box-shadow: 0 20px 65px rgba(0,0,0,.48), 0 0 25px rgba(139,92,246,.22) !important;
+    backdrop-filter: blur(22px) !important;
+    -webkit-backdrop-filter: blur(22px) !important;
+}
+#help-chat-panel .wrap, #help-chat-panel .bubble-wrap { border-radius: 14px !important; }
+@keyframes helpBounce { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes helpGlow { from { filter: drop-shadow(0 0 3px rgba(167,139,250,.35)); } to { filter: drop-shadow(0 0 12px rgba(96,165,250,.85)); } }
+
 @media (max-width: 850px) {
     #app-header { padding: 26px 22px; border-radius: 22px; }
     .feature-card-button { min-height: 118px !important; padding: 15px !important; }
@@ -1306,6 +1393,53 @@ with gr.Blocks(
         <span>🚀</span>
     </div>
     """)
+
+    # Floating website-help chatbot: available on every screen, including login.
+    help_chat_open = gr.State(False)
+    help_chat_button = gr.Button(
+        "💬",
+        elem_id="help-chat-launcher",
+        elem_classes=["help-chat-launcher"],
+        size="lg"
+    )
+    with gr.Column(visible=False, elem_id="help-chat-panel") as help_chat_panel:
+        gr.Markdown("### 💬 Website Help Assistant\nAsk me how to use any section of this website.")
+        help_chatbot = gr.Chatbot(
+            label="Help chat",
+            height=290,
+            type="messages",
+            value=[{"role": "assistant", "content": "👋 Need help? Ask me how to use the dashboard, practise questions, upload a resume or PDF, or use any feature."}]
+        )
+        with gr.Row():
+            help_chat_input = gr.Textbox(
+                placeholder="How do I use this feature?",
+                show_label=False,
+                scale=5,
+                lines=1
+            )
+            help_chat_send = gr.Button("➤", variant="primary", scale=1)
+        help_chat_close = gr.Button("✕ Close help", variant="secondary", size="sm")
+
+    help_chat_button.click(
+        fn=toggle_help_chat,
+        inputs=[help_chat_open],
+        outputs=[help_chat_open, help_chat_panel]
+    )
+    help_chat_close.click(
+        fn=lambda: (False, gr.update(visible=False)),
+        inputs=[],
+        outputs=[help_chat_open, help_chat_panel]
+    )
+    help_chat_send.click(
+        fn=website_help_chat,
+        inputs=[help_chat_input, help_chatbot],
+        outputs=[help_chatbot, help_chat_input]
+    )
+    help_chat_input.submit(
+        fn=website_help_chat,
+        inputs=[help_chat_input, help_chatbot],
+        outputs=[help_chatbot, help_chat_input]
+    )
 
     # -----------------------------------------------------
     # LOGIN / SIGNUP
