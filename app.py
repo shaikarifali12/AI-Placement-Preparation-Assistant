@@ -1378,16 +1378,6 @@ with gr.Blocks(
         </p>
     </div>
     """)
-
-    # Always-visible floating badge on every app screen/session.
-    gr.HTML("""
-    <div id="floating-project-badge" aria-label="AI powered placement assistant">
-        <span class="badge-sparkle">✨</span>
-        <span>AI POWERED</span>
-        <span>🚀</span>
-    </div>
-    """)
-
     # Floating website-help chatbot: available on every screen, including login.
     help_chat_open = gr.State(False)
     help_chat_button = gr.Button(
