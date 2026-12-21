@@ -673,11 +673,10 @@ Instructions:
 6. Provide four options for each question:
    A, B, C and D.
 7. Make sure each question has one correct answer.
-8. After all questions, provide a separate answer key.
-9. Explain every answer step by step.
-10. Do not generate fewer or more than {count} questions.
-11. Avoid repeating the same question.
-12. Keep the questions suitable for placement preparation.
+8. Do NOT provide answers or explanations in this response.
+9. Do not generate fewer or more than {count} questions.
+10. Avoid repeating the same question.
+11. Keep the questions suitable for placement preparation.
 
 Use this format:
 
@@ -691,11 +690,7 @@ D. Option
 
 Continue until Question {count}.
 
-Answer Key:
-1. Correct option - Explanation
-2. Correct option - Explanation
-
-Continue until all answers are explained.
+(Do not include an answer key or explanations in this response.)
 """
 
     # -----------------------------------------------------
@@ -729,11 +724,10 @@ Instructions:
 6. Provide four options for each question:
    A, B, C and D.
 7. Make sure each question has one correct answer.
-8. After all questions, provide a separate answer key.
-9. Explain the logical reasoning behind every answer.
-10. Do not generate fewer or more than {count} questions.
-11. Avoid repeating the same question.
-12. Keep the questions suitable for placement preparation.
+8. Do NOT provide answers or explanations in this response.
+9. Do not generate fewer or more than {count} questions.
+10. Avoid repeating the same question.
+11. Keep the questions suitable for placement preparation.
 
 Use this format:
 
@@ -747,11 +741,7 @@ D. Option
 
 Continue until Question {count}.
 
-Answer Key:
-1. Correct option - Explanation
-2. Correct option - Explanation
-
-Continue until all answers are explained.
+(Do not include an answer key or explanations in this response.)
 """
 
     # -----------------------------------------------------
@@ -834,57 +824,47 @@ Instructions:
 # =========================================================
 
 def placement_assistant_with_history(
-    mode,
-    question,
-    resume_file,
-    pdf_file,
-    difficulty,
-    subject,
-    practice_request,
-    question_count,
-    auth_data
+    mode, question, resume_file, pdf_file, difficulty,
+    subject, practice_request, question_count, auth_data
 ):
-
     if not auth_data or not auth_data.get("token"):
-        yield "Please log in first."
+        yield "Please log in first.", ""
         return
 
-    yield (
-        "⏳ Please wait... AI is preparing your response. "
-        "This may take a few seconds."
-    )
+    yield "⏳ Please wait... AI is preparing your response.", ""
 
     result, mock_question = placement_assistant(
-        mode,
-        question,
-        resume_file,
-        pdf_file,
-        difficulty,
-        subject,
-        practice_request,
-        question_count
+        mode, question, resume_file, pdf_file, difficulty,
+        subject, practice_request, question_count
     )
-
-    # Mock Interview returns its question separately; show it in the main result.
     if mock_question:
         result = mock_question
 
+    answer_key = ""
+    if mode in ("Aptitude Practice", "Reasoning Practice") and result:
+        answer_key = generate_ai_response(f"""
+Create a separate answer key for these placement practice questions.
+Give the correct option and explain each answer step by step.
+Do not add or change questions. Use simple English.
+
+Questions:
+{result}
+""")
+
     content_to_save = result
+    if answer_key:
+        content_to_save += "\\n\\nSEPARATE ANSWER KEY:\\n" + answer_key
 
     if content_to_save:
         success, save_message = save_user_activity(
-            auth_data,
-            mode,
-            question or practice_request,
-            content_to_save
+            auth_data, mode, question or practice_request, content_to_save
         )
         if not success:
             print("Activity storage warning:", save_message)
 
-    yield result
+    yield result, answer_key
 
 
-# =========================================================
 # MOCK INTERVIEW EVALUATION
 # =========================================================
 
@@ -1010,6 +990,14 @@ Do not claim that you executed the code.
 
 
 # =========================================================
+def show_coding_solution():
+    return gr.update(visible=True)
+
+
+def evaluate_coding_solution_for_ui(problem, solution):
+    return evaluate_coding_solution(problem, solution)
+
+
 # SHOW / HIDE INPUTS
 # =========================================================
 
@@ -1018,6 +1006,8 @@ def update_fields(selected_mode):
     is_concept = selected_mode == "Concept Explanation"
     is_mock = selected_mode == "Mock Interview"
     is_rag = selected_mode == "PDF Based Q&A"
+    is_coding = selected_mode == "Coding Practice"
+    is_practice_questions = selected_mode in ["Aptitude Practice", "Reasoning Practice"]
 
     is_subject = selected_mode in [
         "Technical Interview",
@@ -1080,7 +1070,10 @@ def update_fields(selected_mode):
             label=practice_label,
             placeholder=practice_placeholder
         ),
-        gr.update(visible=is_question_count, value=10)
+        gr.update(visible=is_question_count, value=10),
+        gr.update(visible=is_practice_questions),
+        gr.update(visible=is_coding),
+        gr.update(visible=is_mock)
     )
 
 
@@ -1111,108 +1104,122 @@ CUSTOM_CSS = """
     --text: #eef2ff;
 }
 
+html { scroll-behavior: smooth; }
+body { background: #080d1d !important; }
 .gradio-container {
-    max-width: 1180px !important;
+    max-width: 1320px !important;
     margin: 0 auto !important;
     background:
-        radial-gradient(circle at 12% 0%, rgba(91,60,190,.22), transparent 32%),
-        radial-gradient(circle at 90% 8%, rgba(37,99,235,.18), transparent 30%),
+        radial-gradient(circle at 8% 4%, rgba(139,92,246,.25), transparent 28%),
+        radial-gradient(circle at 92% 12%, rgba(14,165,233,.20), transparent 30%),
+        radial-gradient(circle at 50% 100%, rgba(59,130,246,.12), transparent 38%),
         #080d1d !important;
     color: var(--text) !important;
 }
 
 #app-header {
-    border: 1px solid rgba(148,163,184,.20);
-    border-radius: 24px;
-    padding: 30px 32px;
-    margin: 12px 0 22px 0;
-    background: linear-gradient(
-        120deg,
-        rgba(91,33,182,.38),
-        rgba(29,78,216,.28),
-        rgba(15,23,42,.92)
-    );
-    box-shadow: 0 18px 55px rgba(0,0,0,.24);
+    position: relative;
+    overflow: hidden;
+    border: 1px solid rgba(255,255,255,.20);
+    border-radius: 28px;
+    padding: 38px 40px;
+    margin: 14px 0 26px 0;
+    background: linear-gradient(120deg, rgba(124,58,237,.48), rgba(37,99,235,.30), rgba(15,23,42,.82));
+    box-shadow: 0 22px 65px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.18);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
 }
+#app-header:after {
+    content: "✦";
+    position: absolute;
+    right: 7%; top: 8%;
+    color: rgba(255,255,255,.16);
+    font-size: 112px;
+    transform: rotate(12deg);
+    pointer-events: none;
+}
+.hero-kicker { color: #ddd6fe; font-size: 12px; font-weight: 800; letter-spacing: 2.4px; text-transform: uppercase; }
+.hero-title { color: #fff; font-size: clamp(28px,4vw,46px); font-weight: 850; line-height: 1.12; margin: 12px 0; letter-spacing: -.8px; }
+.hero-subtitle { color: #e0e7ff; font-size: 16px; line-height: 1.7; margin: 0; max-width: 780px; }
 
-.hero-kicker {
-    color: #c4b5fd;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 2px;
-    text-transform: uppercase;
+.dashboard-welcome {
+    border: 1px solid rgba(255,255,255,.14);
+    border-radius: 22px;
+    padding: 20px 24px;
+    margin: 4px 0 18px 0;
+    background: linear-gradient(115deg, rgba(30,41,75,.58), rgba(30,64,115,.28));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 12px 35px rgba(0,0,0,.16);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
 }
-
-.hero-title {
-    color: #ffffff;
-    font-size: clamp(28px,4vw,42px);
-    font-weight: 800;
-    line-height: 1.15;
-    margin: 10px 0;
-}
-
-.hero-subtitle {
-    color: #dbeafe;
-    font-size: 16px;
-    margin: 0;
-}
+.dashboard-welcome h3 { margin: 0 0 6px 0; color: #fff; font-size: 23px; }
+.dashboard-welcome p { margin: 0; color: #cbd5e1; font-size: 14px; }
 
 .feature-card-button {
-    border: 1px solid rgba(148,163,184,.24) !important;
-    border-radius: 16px !important;
-    min-height: 112px !important;
-    padding: 16px !important;
+    min-height: 132px !important;
+    padding: 20px !important;
+    border: 1px solid rgba(255,255,255,.18) !important;
+    border-radius: 22px !important;
     text-align: left !important;
     white-space: pre-line !important;
-    background: linear-gradient(145deg, rgba(30,41,75,.96), rgba(17,26,49,.96)) !important;
+    background: linear-gradient(145deg, rgba(51,65,105,.72), rgba(17,26,49,.68)) !important;
     color: #f8fafc !important;
-    font-weight: 700 !important;
-    transition: .2s ease !important;
-}
-
-.feature-card-button:hover {
-    border-color: #8b5cf6 !important;
-    transform: translateY(-2px);
-}
-
-.panel {
-    border: 1px solid rgba(148,163,184,.18) !important;
-    border-radius: 18px !important;
-    background: rgba(17,26,49,.88) !important;
-}
-
-button.primary {
-    background: linear-gradient(100deg,#7c3aed,#2563eb) !important;
-    border: 0 !important;
-    color: white !important;
     font-weight: 750 !important;
-    border-radius: 12px !important;
+    line-height: 1.65 !important;
+    box-shadow: 0 12px 30px rgba(0,0,0,.20), inset 0 1px 0 rgba(255,255,255,.14) !important;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    transition: transform .28s cubic-bezier(.2,.8,.2,1), box-shadow .28s ease, border-color .28s ease, background .28s ease !important;
+    animation: cardFloat 4.8s ease-in-out infinite;
+}
+.feature-card-button:nth-child(2) { animation-delay: .15s; }
+.feature-card-button:nth-child(3) { animation-delay: .30s; }
+.feature-card-button:nth-child(4) { animation-delay: .45s; }
+.feature-card-button:hover {
+    border-color: rgba(167,139,250,.85) !important;
+    background: linear-gradient(145deg, rgba(91,65,160,.82), rgba(25,48,90,.82)) !important;
+    transform: translateY(-8px) scale(1.025) !important;
+    box-shadow: 0 22px 42px rgba(76,29,149,.28), 0 0 0 1px rgba(167,139,250,.18) !important;
+}
+.feature-card-button:active { transform: scale(.975) !important; }
+@keyframes cardFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+
+.panel, [class*="panel"] {
+    border: 1px solid rgba(255,255,255,.15) !important;
+    border-radius: 22px !important;
+    background: linear-gradient(145deg, rgba(30,41,75,.66), rgba(15,23,42,.72)) !important;
+    box-shadow: 0 16px 42px rgba(0,0,0,.20), inset 0 1px 0 rgba(255,255,255,.10) !important;
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+}
+button.primary {
+    background: linear-gradient(105deg,#8b5cf6,#3b82f6) !important;
+    border: 1px solid rgba(255,255,255,.16) !important;
+    color: white !important;
+    font-weight: 800 !important;
+    border-radius: 14px !important;
     min-height: 48px !important;
+    box-shadow: 0 8px 22px rgba(79,70,229,.25) !important;
+    transition: transform .2s ease, filter .2s ease, box-shadow .2s ease !important;
 }
-
-button.primary:hover {
-    filter: brightness(1.12);
-}
-
-input, textarea, [data-testid="textbox"], .wrap {
-    border-radius: 10px !important;
-}
-
-footer {
-    display: none !important;
-}
+button.primary:hover { filter: brightness(1.12); transform: translateY(-2px); box-shadow: 0 12px 28px rgba(79,70,229,.35) !important; }
+button.secondary, button.stop { border-radius: 13px !important; }
+input, textarea, [data-testid="textbox"], .wrap { border-radius: 12px !important; }
+label { color: #dbeafe !important; }
+footer { display: none !important; }
 
 @media (max-width: 850px) {
-    #app-header {
-        padding: 22px;
-    }
+    #app-header { padding: 26px 22px; border-radius: 22px; }
+    .feature-card-button { min-height: 118px !important; padding: 15px !important; }
 }
-
 @media (max-width: 480px) {
-    .feature-card-button {
-        min-height: 100px !important;
-        padding: 10px !important;
-    }
+    #app-header { padding: 22px 18px; }
+    .hero-subtitle { font-size: 14px; }
+    .dashboard-welcome { padding: 16px; }
+    .feature-card-button { min-height: 108px !important; padding: 12px !important; font-size: 13px !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 """
 
@@ -1235,11 +1242,11 @@ with gr.Blocks(
 
     gr.HTML("""
     <div id="app-header">
-        <div class="hero-kicker">Your career preparation workspace</div>
+        <div class="hero-kicker">🚀 Your smart career workspace</div>
         <div class="hero-title">AI Placement Preparation Assistant</div>
         <p class="hero-subtitle">
-            Learn concepts, practise questions, improve your resume
-            and get ready for technical interviews — all in one place.
+            Learn smarter, practise with AI, build confidence and get placement-ready.
+            Your complete preparation space — all in one place.
         </p>
     </div>
     """)
@@ -1317,55 +1324,61 @@ with gr.Blocks(
     with gr.Column(visible=False) as app_content:
 
         with gr.Row():
-            gr.Markdown("## ✅ Student Dashboard")
-            logout_btn = gr.Button("Logout", variant="stop")
+            gr.Markdown("## 🏠 Student Dashboard")
+            logout_btn = gr.Button("🚪 Logout", variant="stop")
 
         mode = gr.State("Concept Explanation")
 
         # DASHBOARD: every card directly opens its feature.
         with gr.Column(visible=True) as dashboard_view:
-            gr.Markdown("Choose a feature to start your placement preparation.")
+            gr.HTML("""
+            <div class="dashboard-welcome">
+                <h3>✨ Welcome back, Future Professional!</h3>
+                <p>Choose your learning zone below and take one more step towards your dream placement.</p>
+            </div>
+            """)
+            gr.Markdown("### 🌟 Explore Your Learning Zones")
 
             with gr.Row():
                 concept_card = gr.Button(
-                    "📘  Concept Explanation\nUnderstand topics with simple explanations",
+                    "📘  CONCEPT EXPLAINER\nUnderstand any topic with simple AI explanations",
                     elem_classes=["feature-card-button"]
                 )
                 technical_card = gr.Button(
-                    "💻  Technical Interview\nPrepare technical interview questions",
+                    "🧑‍💻  TECHNICAL INTERVIEW\nGet ready for company technical rounds",
                     elem_classes=["feature-card-button"]
                 )
                 aptitude_card = gr.Button(
-                    "🧮  Aptitude Practice\nPractise aptitude questions with AI",
+                    "🧮  APTITUDE ARENA\nBuild speed with AI-powered practice",
                     elem_classes=["feature-card-button"]
                 )
                 reasoning_card = gr.Button(
-                    "🧠  Reasoning Practice\nPractise logical reasoning questions",
+                    "🧠  REASONING ZONE\nSharpen your logical thinking skills",
                     elem_classes=["feature-card-button"]
                 )
 
             with gr.Row():
                 coding_card = gr.Button(
-                    "⌨️  Coding Practice\nSolve coding problems and get feedback",
+                    "⌨️  CODING STUDIO\nSolve problems and improve your code",
                     elem_classes=["feature-card-button"]
                 )
                 resume_card = gr.Button(
-                    "📄  Resume Assistant\nReview and improve your resume",
+                    "📄  RESUME BUILDER\nReview and strengthen your resume",
                     elem_classes=["feature-card-button"]
                 )
                 mock_card = gr.Button(
-                    "🎤  Mock Interview\nPractise your interview answers",
+                    "🎤  MOCK INTERVIEW\nPractise answering with confidence",
                     elem_classes=["feature-card-button"]
                 )
                 pdf_card = gr.Button(
-                    "📚  PDF Based Q&A\nAsk questions from your study PDF",
+                    "📚  PDF SMART READER\nAsk questions from your study materials",
                     elem_classes=["feature-card-button"]
                 )
 
         # FEATURE WORKSPACE: hidden until a dashboard card is clicked.
         with gr.Column(visible=False) as feature_view:
             with gr.Row():
-                back_btn = gr.Button("← Back to Dashboard", variant="secondary")
+                back_btn = gr.Button("🏠 Back to Dashboard", variant="secondary")
                 selected_feature_title = gr.Markdown("## Concept Explanation")
 
             with gr.Group(elem_classes=["panel"]):
@@ -1417,16 +1430,51 @@ with gr.Blocks(
                 )
 
                 generate_btn = gr.Button(
-                    "✨ Generate with Gemini AI",
+                    "⚡ Generate with Gemini AI",
                     variant="primary"
+                )
+                open_coding_solution_btn = gr.Button(
+                    "⌨️ Open Solution Editor",
+                    variant="secondary",
+                    visible=False
                 )
 
             with gr.Group(elem_classes=["panel"]):
                 gr.Markdown("## 🤖 AI Response")
                 output = gr.Textbox(
-                    label="Your personalised result",
+                    label="Questions / AI-generated result",
                     lines=20,
                     placeholder="Your AI-generated result will appear here..."
+                )
+                answer_output = gr.Textbox(
+                    label="📝 Separate Answer Key and Explanations",
+                    lines=16,
+                    placeholder="Aptitude or reasoning answers will appear here...",
+                    visible=False
+                )
+
+            with gr.Group(elem_classes=["panel"], visible=False) as coding_solution_panel:
+                gr.Markdown("## 💻 Solve the Coding Problem")
+                coding_solution = gr.Code(
+                    label="Write your solution",
+                    language="python",
+                    lines=14
+                )
+                evaluate_coding_btn = gr.Button("Check My Solution", variant="primary")
+                coding_feedback = gr.Textbox(
+                    label="AI Code Review", lines=14, interactive=False
+                )
+
+            with gr.Group(elem_classes=["panel"], visible=False) as mock_answer_panel:
+                gr.Markdown("## 🎤 Your Interview Answer")
+                mock_answer = gr.Textbox(
+                    label="Type your answer here",
+                    placeholder="Write your answer to the interview question...",
+                    lines=6
+                )
+                evaluate_mock_btn = gr.Button("Evaluate My Answer", variant="primary")
+                mock_feedback = gr.Textbox(
+                    label="Interview Feedback", lines=12, interactive=False
                 )
 
 
@@ -1445,7 +1493,8 @@ with gr.Blocks(
         navigation_outputs = [
             mode, dashboard_view, feature_view, selected_feature_title,
             question, pdf_upload, resume_file, difficulty, subject,
-            practice_request, question_count
+            practice_request, question_count,
+            answer_output, open_coding_solution_btn, mock_answer_panel
         ]
 
         concept_card.click(
@@ -1504,10 +1553,29 @@ with gr.Blocks(
                 question_count,
                 auth_state
             ],
-            outputs=output,
+            outputs=[output, answer_output],
             show_progress="minimal"
         )
 
+        open_coding_solution_btn.click(
+            fn=show_coding_solution,
+            inputs=[],
+            outputs=[coding_solution_panel]
+        )
+
+        evaluate_coding_btn.click(
+            fn=evaluate_coding_solution_for_ui,
+            inputs=[output, coding_solution],
+            outputs=[coding_feedback],
+            show_progress="minimal"
+        )
+
+        evaluate_mock_btn.click(
+            fn=evaluate_mock_answer,
+            inputs=[output, mock_answer, gr.State(None)],
+            outputs=[mock_feedback],
+            show_progress="minimal"
+        )
 
     # =====================================================
     # AUTHENTICATION EVENTS
